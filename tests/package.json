@@ -1,0 +1,13 @@
+{
+  "name": "nine-suspects-tests",
+  "private": true,
+  "description": "Engine simulations and UI checks for Nine Suspects. Run `npm install` here once.",
+  "scripts": {
+    "sim": "node sim.js",
+    "ui": "node ui.test.js",
+    "test": "node sim.js && node ui.test.js"
+  },
+  "devDependencies": {
+    "jsdom": "^26.0.0"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "Nine Suspects",
+  "short_name": "Nine Suspects",
+  "description": "A daily detective puzzle. Question the witnesses and name the culprit in as few points as you can.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#e7ede6",
+  "theme_color": "#1b2521",
+  "categories": ["games", "entertainment"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

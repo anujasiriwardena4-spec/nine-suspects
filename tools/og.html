@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nine Suspects social image</title>
+<style>
+  @font-face { font-family: 'Big Shoulders Display'; font-weight: 800; src: url(../fonts/big-shoulders-display-latin-800-normal.woff2) format('woff2'); }
+  @font-face { font-family: 'Archivo'; font-weight: 400; src: url(../fonts/archivo-latin-400-normal.woff2) format('woff2'); }
+  @font-face { font-family: 'Archivo'; font-weight: 700; src: url(../fonts/archivo-latin-700-normal.woff2) format('woff2'); }
+  @font-face { font-family: 'Courier Prime'; font-weight: 400; src: url(../fonts/courier-prime-latin-400-normal.woff2) format('woff2'); }
+  html, body { margin: 0; }
+  body { width: 1200px; height: 630px; background: #1b2521; position: relative; overflow: hidden; font-family: 'Archivo', sans-serif; color: #e5eee8; }
+  .copy { position: absolute; left: 72px; top: 64px; width: 560px; }
+  h1 { margin: 0; font: 800 166px/0.86 'Big Shoulders Display', 'Arial Narrow', sans-serif; letter-spacing: 1px; text-transform: uppercase; }
+  .tag { margin: 30px 0 0; font: 400 32px/1.35 'Courier Prime', 'Courier New', monospace; color: #c3cfc4; }
+  .pill { position: absolute; left: 72px; bottom: 58px; background: #f0c000; color: #231e00; font: 700 28px/1 'Archivo', sans-serif; padding: 18px 26px; border: 3px solid #f0c000; box-shadow: 6px 6px 0 #000; }
+  .wall { position: absolute; right: 64px; top: 56px; width: 468px; height: 518px; background: #c3cfc4; border: 5px solid #e5eee8; display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); box-sizing: border-box; overflow: hidden; }
+  .slot { position: relative; display: flex; align-items: flex-end; justify-content: center; border-bottom: 3px solid rgba(30,48,41,.55); background-image: repeating-linear-gradient(to bottom, transparent 0 28px, rgba(30,48,41,.22) 28px 30px); }
+  .slot:nth-last-child(-n+3) { border-bottom: 0; }
+  .slot svg { width: 118px; height: 153px; display: block; margin-bottom: -2px; }
+  .plate { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); background: #fbfbf4; color: #111; border: 3px solid #111; font: 800 26px/1 'Big Shoulders Display', sans-serif; padding: 3px 9px 2px; }
+  .slot.spot::after { content: ''; position: absolute; inset: 5px; border: 6px solid #f0c000; box-shadow: 0 0 0 3px #1b2521 inset; }
+  .slot.spot { background-color: #dfe7de; }
+</style>
+</head>
+<body>
+  <div class="copy">
+    <h1>Nine<br>Suspects</h1>
+    <p class="tag">One culprit. Question the witnesses.</p>
+  </div>
+  <div class="pill">A new case every day</div>
+  <div class="wall" id="wall"></div>
+  <script src="../engine.js"></script>
+  <script src="../figures.js"></script>
+  <script>
+    (function () {
+      var seed = Number((location.hash || '').slice(1)) || 100001;
+      var cs = Engine.caseFor(seed);
+      var wall = document.getElementById('wall');
+      cs.suspects.forEach(function (s, i) {
+        var slot = document.createElement('div');
+        slot.className = 'slot' + (i === cs.culprit ? ' spot' : '');
+        slot.innerHTML = Figures.suspect(s) + '<span class="plate">' + (i + 1) + '</span>';
+        wall.appendChild(slot);
+      });
+      document.title = 'ready';
+    })();
+  </script>
+</body>
+</html>
