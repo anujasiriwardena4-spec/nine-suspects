@@ -1,0 +1,196 @@
+/* API tests over real HTTP with real cookies, against the in-memory Redis. Run: node tests/api.test.js */
+process.env.NS_MIN_THINK_MS = '0';
+const assert = require('assert');
+const Dev = require('../tools/dev-server');
+const Rules = require('../rules.js');
+const Cases = require('../api/_lib/cases');
+const store = require('../api/_lib/store');
+
+let pass = 0, fail = 0;
+async function t(name, fn) { try { await fn(); pass++; } catch (e) { fail++; console.log('FAIL:', name, '\n  ', e.message.split('\n')[0]); } }
+
+(async () => {
+  const server = await Dev.start(0);
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const jar = () => { let cookie = ''; return {
+    async call(method, path, body, headers) {
+      const r = await fetch(base + path, { method, headers: Object.assign({ 'content-type': 'application/json', cookie }, headers || {}), body: body === undefined ? undefined : JSON.stringify(body) });
+      const sc = r.headers.get('set-cookie');
+      if (sc) { const v = sc.split(';')[0]; cookie = v.endsWith('=') ? '' : v; }
+      let j = null; try { j = await r.json(); } catch (e) { /* none */ }
+      return { status: r.status, body: j, headers: r.headers };
+    },
+    get cookie() { return cookie; }, set cookie(v) { cookie = v; },
+  }; };
+  const anon = jar();
+  const today = Rules.dayNumberUTC(Date.now());
+  const culpritOf = id => Cases.reveal(Cases.caseById(id)).culprit;
+
+  await t('health check passes', async () => { const r = await anon.call('GET', '/api/health'); assert.strictEqual(r.status, 200); assert.strictEqual(r.body.checks.engine, 'ok'); assert.strictEqual(r.body.checks.password, 'ok'); assert.strictEqual(r.body.checks.session, 'ok'); });
+
+  // ---- cases -------------------------------------------------------------------------------------
+  await t('daily case is served without the answer', async () => {
+    const r = await anon.call('GET', '/api/play?id=d-' + today);
+    assert.strictEqual(r.status, 200);
+    const s = JSON.stringify(r.body);
+    assert(!/culprit|liarMask|preds/.test(s), 'leak');
+    assert.strictEqual(r.body.case.suspects.length, 9);
+    assert(r.body.case.witnesses.length >= 5 && r.body.case.witnesses.length <= 8);
+    assert.strictEqual(r.body.maxTries, 2);
+    assert(r.body.case.rule && r.body.case.title && r.body.case.intro);
+  });
+  await t('daily case is stable for everyone', async () => { const a = await anon.call('GET', '/api/play?id=d-' + today), b = await jar().call('GET', '/api/play?id=d-' + today); assert.deepStrictEqual(a.body, b.body); });
+  await t('future and unknown cases are refused', async () => {
+    assert.strictEqual((await anon.call('GET', '/api/play?id=d-' + (today + 5))).status, 404);
+    assert.strictEqual((await anon.call('GET', '/api/play?id=d-0')).status, 404);
+    assert.strictEqual((await anon.call('GET', '/api/play?id=nonsense')).status, 404);
+    assert.strictEqual((await anon.call('GET', '/api/play?id=r-1500-aaaaaaaaaaaa')).status, 404, 'ranked ids must not be served here');
+  });
+  await t('daily difficulty follows the weekday table', async () => {
+    for (let n = today; n < today + 7; n++) { if (n > today + 1) break; const r = await anon.call('GET', '/api/play?id=d-' + n); assert(Math.abs(r.body.case.rating - Rules.dailyTarget(n)) <= 120, `day ${n} rating ${r.body.case.rating}`); }
+  });
+  let pid;
+  await t('practice case: tiers, wrong then right', async () => {
+    const r = await anon.call('GET', '/api/play?mode=practice&tier=2');
+    assert.strictEqual(r.status, 200); pid = r.body.id; assert(/^p-2-[0-9a-f]{8}$/.test(pid));
+    const c = culpritOf(pid), wrong = (c + 1) % 9;
+    const w = await anon.call('POST', '/api/play', { id: pid, suspect: wrong, tries: 0 });
+    assert.deepStrictEqual([w.body.correct, w.body.final, w.body.triesLeft, w.body.cleared], [false, false, 1, wrong]);
+    assert(!w.body.reveal);
+    const ok = await anon.call('POST', '/api/play', { id: pid, suspect: c, tries: 1 });
+    assert.deepStrictEqual([ok.body.correct, ok.body.final], [true, true]);
+    assert.strictEqual(ok.body.reveal.culprit, c);
+  });
+  await t('two wrong accusations end the case and reveal the culprit', async () => {
+    const id = (await anon.call('GET', '/api/play?mode=practice&tier=1')).body.id, c = culpritOf(id);
+    const w2 = await anon.call('POST', '/api/play', { id, suspect: (c + 2) % 9, tries: 1 });
+    assert.deepStrictEqual([w2.body.final, w2.body.triesLeft, w2.body.reveal.culprit], [true, 0, c]);
+  });
+  await t('POST guards: json only, same origin, valid input', async () => {
+    const id = 'd-' + today;
+    assert.strictEqual((await anon.call('POST', '/api/play', { id, suspect: 99 })).status, 400);
+    assert.strictEqual((await anon.call('POST', '/api/play', { id, suspect: 1 }, { origin: 'https://evil.example' })).status, 403);
+    const r = await fetch(base + '/api/play', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{}' });
+    assert.strictEqual(r.status, 415);
+    assert.strictEqual((await anon.call('GET', '/api/play')).status, 400);
+  });
+
+  // ---- accounts ----------------------------------------------------------------------------------
+  const alice = jar();
+  await t('register validates names and passwords', async () => {
+    assert.strictEqual((await alice.call('POST', '/api/auth', { action: 'register', username: 'a b', password: 'longenough1' })).status, 400);
+    assert.strictEqual((await alice.call('POST', '/api/auth', { action: 'register', username: 'ab', password: 'longenough1' })).status, 400);
+    assert.strictEqual((await alice.call('POST', '/api/auth', { action: 'register', username: 'Admin', password: 'longenough1' })).status, 400);
+    assert.strictEqual((await alice.call('POST', '/api/auth', { action: 'register', username: 'Alice_1', password: 'short' })).status, 400);
+  });
+  await t('register creates an account and signs in', async () => {
+    const r = await alice.call('POST', '/api/auth', { action: 'register', username: 'Alice_1', password: 'correct horse' });
+    assert.strictEqual(r.status, 200); assert.strictEqual(r.body.user.mmr, 1000); assert.strictEqual(r.body.user.title, 'Constable');
+    const sc = r.headers.get('set-cookie'); assert(/HttpOnly/.test(sc) && /SameSite=Lax/.test(sc));
+    const me = await alice.call('GET', '/api/auth'); assert.strictEqual(me.body.user.username, 'Alice_1'); assert.strictEqual(me.body.user.rank, 1);
+  });
+  await t('usernames are unique ignoring case', async () => { assert.strictEqual((await jar().call('POST', '/api/auth', { action: 'register', username: 'alice_1', password: 'another pass' })).status, 409); });
+  await t('login: wrong password and unknown user look the same', async () => {
+    const a = await jar().call('POST', '/api/auth', { action: 'login', username: 'Alice_1', password: 'nope nope nope' });
+    const b = await jar().call('POST', '/api/auth', { action: 'login', username: 'Nobody_9', password: 'nope nope nope' });
+    assert.strictEqual(a.status, 401); assert.strictEqual(b.status, 401); assert.strictEqual(a.body.message, b.body.message);
+  });
+  await t('login works from a new browser; logout clears the session', async () => {
+    const b = jar();
+    const r = await b.call('POST', '/api/auth', { action: 'login', username: 'alice_1', password: 'correct horse' });
+    assert.strictEqual(r.status, 200); assert.strictEqual(r.body.user.username, 'Alice_1');
+    assert.strictEqual((await b.call('GET', '/api/auth')).body.user.username, 'Alice_1');
+    await b.call('POST', '/api/auth', { action: 'logout' });
+    assert.strictEqual((await b.call('GET', '/api/auth')).body.user, null);
+  });
+  await t('a forged or edited session cookie is rejected', async () => {
+    const b = jar(); b.cookie = alice.cookie.slice(0, -3) + 'abc';
+    assert.strictEqual((await b.call('GET', '/api/auth')).body.user, null);
+    const c = jar(); c.cookie = 'ns_session=' + Buffer.from(JSON.stringify({ u: 'Alice_1', exp: Date.now() + 1e9 })).toString('base64url') + '.AAAA';
+    assert.strictEqual((await c.call('GET', '/api/auth')).body.user, null);
+  });
+  await t('stored passwords are hashed', async () => {
+    const raw = JSON.parse(await store.cmd('GET', 'user:alice_1'));
+    assert(raw.hash.startsWith('s1$') && !raw.hash.includes('correct horse'));
+  });
+
+  // ---- ranked ------------------------------------------------------------------------------------
+  await t('ranked needs sign-in', async () => { assert.strictEqual((await anon.call('GET', '/api/ranked')).status, 401); });
+  let rid, r0;
+  await t('ranked case is near the player and keeps its id until finished', async () => {
+    const r = await alice.call('GET', '/api/ranked'); assert.strictEqual(r.status, 200);
+    rid = r.body.id; r0 = r.body; assert.strictEqual(r.body.maxTries, 1); assert(/^r-\d+-[0-9a-f]{12}$/.test(rid));
+    assert(Math.abs(r.body.case.rating - 1000) <= 400, 'rating ' + r.body.case.rating);
+    assert.strictEqual((await alice.call('GET', '/api/ranked')).body.id, rid, 'reload must not reroll the case');
+    assert(!/culprit|liarMask|preds/.test(JSON.stringify(r.body)));
+  });
+  await t('a correct accusation raises MMR by the Elo amount and is only counted once', async () => {
+    const c = culpritOf(rid);
+    const r = await alice.call('POST', '/api/ranked', { suspect: c });
+    const want = Rules.delta(1000, r0.case.rating, 1, 0);
+    assert.strictEqual(r.status, 200); assert.strictEqual(r.body.correct, true);
+    assert.strictEqual(r.body.mmr.delta, want); assert.strictEqual(r.body.mmr.after, 1000 + want); assert(want > 0);
+    assert.strictEqual((await alice.call('POST', '/api/ranked', { suspect: c })).status, 409, 'second submit must not count');
+    const me = (await alice.call('GET', '/api/auth')).body.user; assert.deepStrictEqual([me.mmr, me.played, me.solved], [1000 + want, 1, 1]);
+  });
+  await t('a wrong accusation lowers MMR; forfeit counts as a loss; new case after each', async () => {
+    let me = (await alice.call('GET', '/api/auth')).body.user; const before = me.mmr;
+    const g = await alice.call('GET', '/api/ranked'); assert.notStrictEqual(g.body.id, rid);
+    const c = culpritOf(g.body.id);
+    const r = await alice.call('POST', '/api/ranked', { suspect: (c + 1) % 9 });
+    assert.strictEqual(r.body.correct, false); assert(r.body.mmr.delta < 0); assert.strictEqual(r.body.reveal.culprit, c);
+    assert.strictEqual(r.body.mmr.after, before + Rules.delta(before, g.body.case.rating, 0, 1));
+    const g2 = await alice.call('GET', '/api/ranked');
+    const f = await alice.call('POST', '/api/ranked', { forfeit: true });
+    assert.strictEqual(f.body.forfeited, true); assert(f.body.mmr.delta < 0);
+    me = (await alice.call('GET', '/api/auth')).body.user; assert.deepStrictEqual([me.played, me.solved], [3, 1]);
+  });
+  await t('ranked cannot be answered before a case is open', async () => { assert.strictEqual((await alice.call('POST', '/api/ranked', { suspect: 1 })).status, 409); });
+
+  // ---- daily with an account ---------------------------------------------------------------------
+  const bob = jar();
+  await bob.call('POST', '/api/auth', { action: 'register', username: 'Bob', password: 'bobs password' });
+  await t('signed-in daily: tries are kept on the server and the result is rated once', async () => {
+    const id = 'd-' + today, found = Cases.caseById(id), c = culpritOf(id);
+    const w = await bob.call('POST', '/api/play', { id, suspect: (c + 1) % 9, tries: 0 });
+    assert.deepStrictEqual([w.body.final, w.body.triesLeft], [false, 1]);
+    const lying = await bob.call('POST', '/api/play', { id, suspect: c, tries: 0 }); // claims no tries used: ignored
+    assert.strictEqual(lying.body.correct, true); assert.strictEqual(lying.body.tries, 2);
+    assert.strictEqual(lying.body.mmr.delta, Rules.delta(1000, found.case.rating, 0.5, 0));
+    const again = await bob.call('POST', '/api/play', { id, suspect: c });
+    assert.strictEqual(again.body.already, true); assert(!again.body.mmr);
+    const st = await bob.call('GET', '/api/play?id=' + id); assert.strictEqual(st.body.state.done, true); assert.strictEqual(st.body.state.reveal.culprit, c);
+  });
+
+  // ---- leaderboard -------------------------------------------------------------------------------
+  await t('leaderboard lists players by MMR with titles, and is edge-cached', async () => {
+    const r = await anon.call('GET', '/api/leaderboard');
+    assert.strictEqual(r.status, 200); assert(/s-maxage/.test(r.headers.get('cache-control')));
+    assert.deepStrictEqual(r.body.rows.map(x => x.username).sort(), ['Alice_1', 'Bob']);
+    for (let i = 1; i < r.body.rows.length; i++) assert(r.body.rows[i - 1].mmr >= r.body.rows[i].mmr);
+    assert(r.body.rows.every(x => x.title && x.played >= 1));
+  });
+
+  // ---- abuse -------------------------------------------------------------------------------------
+  await t('registration is rate limited per address', async () => {
+    const j = jar(); let last;
+    for (let i = 0; i < 10; i++) last = await j.call('POST', '/api/auth', { action: 'register', username: 'Spam' + i + 'xx', password: 'password123' });
+    assert.strictEqual(last.status, 429);
+  });
+  await t('login attempts on one account are rate limited', async () => {
+    let last; for (let i = 0; i < 12; i++) last = await jar().call('POST', '/api/auth', { action: 'login', username: 'Bob', password: 'wrong wrong ' + i });
+    assert.strictEqual(last.status, 429);
+  });
+
+  // ---- rating maths ------------------------------------------------------------------------------
+  await t('Elo maths', async () => {
+    assert.strictEqual(Rules.expected(1000, 1000), 0.5);
+    assert.strictEqual(Rules.delta(1000, 1000, 1, 0), 24); assert.strictEqual(Rules.delta(1000, 1000, 0, 0), -24);
+    assert(Rules.delta(1000, 1800, 1, 0) > Rules.delta(1000, 1000, 1, 0), 'beating a harder case earns more');
+    assert.strictEqual(Rules.applyDelta(110, -50), 100); assert.strictEqual(Rules.titleFor(1999), 'Chief Inspector'); assert.strictEqual(Rules.titleFor(2000), 'Sherlock');
+  });
+
+  server.close();
+  console.log(fail ? `FAILED ${fail}, passed ${pass}` : `ALL ${pass} API CHECKS PASSED`);
+  process.exit(fail ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(1); });
