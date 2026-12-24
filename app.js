@@ -1,547 +1,476 @@
-/* Nine Suspects: interface. Uses Engine (engine.js) and Figures (figures.js). */
+/* Nine Suspects: the game screens. Cases and answers live on the server; this file only draws and records notes. */
 (function () {
   'use strict';
-  const E = window.Engine, F = window.Figures;
-  const FAST = !!window.__NS_FAST__; // set by automated tests to skip animation delays
-  const REDUCED = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  const INSTANT = FAST || REDUCED;
+  const $ = (s, el) => (el || document).querySelector(s);
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const view = $('#view'), dlg = $('#dlg'), dlgBody = $('#dlgBody');
+  const TIERS = Rules.TIERS;
 
-  const $ = (sel, root) => (root || document).querySelector(sel);
-  const el = (tag, cls, text) => {
-    const n = document.createElement(tag);
-    if (cls) n.className = cls;
-    if (text != null) n.textContent = text;
-    return n;
+  // ---- local storage (notes, finished cases, your record when signed out) ---------------------------------
+  const LS = {
+    get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* private mode */ } },
   };
-  const pad = n => String(n).padStart(2, '0');
-  const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
-  const joinList = a => (a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1]);
-  const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
-  const after = (ms, fn) => { if (FAST) fn(); else setTimeout(fn, ms); };
-
-  const store = {
-    get(k) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : null; } catch (e) { return null; } },
-    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage unavailable */ } },
-  };
-  const KEY_STATS = 'ns:v1:stats';
-  const KEY_HELP = 'ns:v1:help';
-  const keyCase = n => 'ns:v1:case:' + n;
-
-  const wall = $('#wall'), cards = $('#cards'), caseLabel = $('#caseLabel'), diffPill = $('#diff');
-  const remain = $('#remain'), pips = $('#pips'), feedback = $('#feedback'), wCount = $('#wCount'), sr = $('#sr');
-  const btnAccuse = $('#btnAccuse'), btnDaily = $('#btnDaily'), btnPractice = $('#btnPractice'), btnPast = $('#btnPast');
-  const footNote = $('#footNote');
-  const dlg = $('#dlg'), dlgBody = $('#dlgBody');
-
-  let mode = 'daily';   // daily | past | practice
-  let number = 0;
-  let cs = null;        // the case
-  let st = null;        // progress: { asked, wrong, log, status, selected }
-  let msg = '';
-  let timer = null;
-  let lastFocus = null;
-
-  const freshState = () => ({ asked: [], wrong: [], log: [], status: 'playing', selected: null });
-  function validSaved(s) {
-    if (!s || typeof s !== 'object') return false;
-    if (!Array.isArray(s.asked) || !Array.isArray(s.wrong) || !Array.isArray(s.log)) return false;
-    if (s.asked.some((a, i) => E.ORDER.indexOf(a) === -1 || s.asked.indexOf(a) !== i)) return false;
-    if (s.wrong.some((w, i) => !Number.isInteger(w) || w < 0 || w >= E.SUSPECT_COUNT || s.wrong.indexOf(w) !== i)) return false;
-    return ['playing', 'won', 'lost'].indexOf(s.status) !== -1;
+  const local = { cases: LS.get('ns:v2:cases', {}), stats: LS.get('ns:v2:stats', { played: 0, solved: 0, streak: 0, best: 0, last: 0, tries: { 1: 0, 2: 0, 0: 0 } }) };
+  function saveLocal() {
+    const ids = Object.keys(local.cases);
+    if (ids.length > 80) ids.slice(0, ids.length - 80).forEach(k => delete local.cases[k]);
+    LS.set('ns:v2:cases', local.cases); LS.set('ns:v2:stats', local.stats);
   }
-  const live = () => E.consistent(cs, st.asked).filter(i => st.wrong.indexOf(i) === -1);
-  const pointsNow = () => E.points(st.asked.length, st.wrong.length);
-  const finished = () => st.status !== 'playing';
+  const blankRec = () => ({ out: [], marks: {}, picks: [], wrong: [], tries: 0, done: false, correct: false, reveal: null, mmr: null });
 
-  /* ---------- Starting a case ---------- */
-  function startCase(n) {
-    const today = E.dayNumber(new Date());
-    number = n;
-    mode = E.isPractice(n) ? 'practice' : (n === today ? 'daily' : 'past');
-    cs = E.caseFor(n);
-    st = freshState();
-    const saved = store.get(keyCase(n));
-    if (validSaved(saved)) Object.assign(st, saved, { selected: null });
-    const r = live();
-    if (st.status === 'playing' && r.length === 1) st.selected = r[0];
-    msg = situation();
-    buildWall();
-    setHash();
-    render();
+  // ---- server ----------------------------------------------------------------------------------------------
+  async function api(path, body) {
+    const opts = { credentials: 'same-origin', headers: { 'content-type': 'application/json' } };
+    if (body !== undefined) { opts.method = 'POST'; opts.body = JSON.stringify(body); }
+    let r, j = null;
+    try { r = await fetch(path, opts); } catch (e) { const err = new Error('You seem to be offline. Check your connection and try again.'); err.status = 0; throw err; }
+    try { j = await r.json(); } catch (e) { /* not json */ }
+    if (!r.ok) { const err = new Error((j && j.message) || 'Something went wrong. Please try again.'); err.status = r.status; err.body = j; throw err; }
+    return j;
   }
-  function situation() {
-    if (finished()) return '';
-    const r = live();
-    if (!st.asked.length) return 'Question a witness to start ruling suspects out.';
-    if (r.length === 1) return 'Only suspect ' + (r[0] + 1) + ' fits. Make the accusation.';
-    return r.length + ' suspects still fit. Who will you question next?';
+  const S = { me: null, ladder: false, cur: null, busy: false };
+  async function refreshMe() {
+    try { const j = await api('/api/auth'); S.me = j.user; S.ladder = j.ladder; } catch (e) { /* keep what we had */ }
+    drawAccount();
   }
-  function route() {
-    const today = E.dayNumber(new Date());
-    const m = /^#case-(\d{1,9})$/.exec(location.hash || '');
-    let n = m ? parseInt(m[1], 10) : today;
-    if (!(n >= 1 && (n <= today || E.isPractice(n)))) n = today;
-    startCase(n);
+
+  // ---- small helpers ---------------------------------------------------------------------------------------
+  let toastTimer;
+  function toast(msg) {
+    const t = $('#toast'); t.textContent = msg;
+    try { t.hidePopover(); } catch (e) { /* not open, or no popover support */ }
+    t.hidden = false;
+    try { t.showPopover(); } catch (e) { /* older browsers show it as a plain fixed element */ }
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; try { t.hidePopover(); } catch (e) { /* already closed */ } }, 3600);
+    $('#sr').textContent = msg;
   }
-  function setHash() {
+  const ordinal = n => ['', 'first', 'second', 'third'][n] || n + 'th';
+  const HAT = { none: 'no hat', cap: 'flat cap', tophat: 'top hat', beanie: 'beanie' };
+  const HOLD = { nothing: 'empty hands', umbrella: 'umbrella', briefcase: 'briefcase', flower: 'flower' };
+  const traits = s => [s.coat + ' coat', s.hair + ' hair', HAT[s.hat], s.glasses === 'yes' ? 'glasses' : 'no glasses', HOLD[s.hold]];
+  const today = () => Rules.dayNumber(new Date());
+  const initials = n => n.split(' ').map(p => p[0]).join('').slice(0, 2);
+  const AVATARS = ['#2f6db5', '#2f8a5b', '#7a4fa3', '#c0392b', '#b8860b', '#2a8c8c', '#a2509a', '#6b7280'];
+  function kicker(cur) {
+    if (cur.kind === 'daily') return `Case #${cur.number} \u00b7 Daily`;
+    if (cur.kind === 'ranked') return 'Ranked \u00b7 one accusation';
+    const t = TIERS[Number((cur.id.match(/^p-(\d)/) || [0, 2])[1]) - 1];
+    return `Practice \u00b7 ${t ? t.name : 'case'} tier`;
+  }
+
+  // ---- header ----------------------------------------------------------------------------------------------
+  function drawAccount() {
+    const b = $('#btnAcct');
+    if (S.me) { b.innerHTML = `<span class="acct-name">${esc(S.me.username)}</span><span class="acct-mmr">${S.me.mmr}</span>`; b.setAttribute('aria-label', `Your account: ${S.me.username}, rating ${S.me.mmr}`); }
+    else { b.textContent = 'Sign in'; b.setAttribute('aria-label', 'Sign in or create an account'); }
+    if (route.name === 'home') drawHome();
+  }
+
+  // ---- routing ---------------------------------------------------------------------------------------------
+  const route = { name: 'home' };
+  function parseHash() {
+    const h = location.hash.replace(/^#\/?/, '');
+    if (h === 'ranked') return { name: 'ranked' };
+    const m = h.match(/^c\/([a-z0-9-]+)$/);
+    return m ? { name: 'case', id: m[1] } : { name: 'home' };
+  }
+  function go(h) { if (location.hash === h) onRoute(); else location.hash = h; }
+  async function onRoute() {
+    const r = parseHash();
+    Object.assign(route, { name: r.name, id: r.id });
+    window.scrollTo(0, 0);
+    if (r.name === 'home') { S.cur = null; drawHome(); return; }
+    view.innerHTML = '<p class="loading" role="status">Opening the case file\u2026</p>';
     try {
-      const want = mode === 'daily' ? '' : '#case-' + number;
-      if ((location.hash || '') !== want) history.replaceState(null, '', location.pathname + location.search + want);
-    } catch (e) { /* history unavailable */ }
-  }
-  function persist() { store.set(keyCase(number), { asked: st.asked, wrong: st.wrong, log: st.log, status: st.status }); }
-
-  /* ---------- Rendering ---------- */
-  function buildWall() {
-    wall.textContent = '';
-    cs.suspects.forEach(function (s, i) {
-      const slot = el('div', 'slot');
-      const btn = el('button', 'pick');
-      btn.type = 'button';
-      btn.dataset.i = String(i);
-      btn.insertAdjacentHTML('beforeend', F.suspect(s));
-      btn.appendChild(el('span', 'plate', String(i + 1)));
-      const stamp = el('span', 'stamp');
-      stamp.hidden = true;
-      btn.appendChild(stamp);
-      slot.appendChild(btn);
-      wall.appendChild(slot);
-    });
-    pips.textContent = '';
-    for (let k = 0; k < E.MAX_STRIKES; k++) pips.appendChild(el('span', 'pip'));
-  }
-
-  function typeInto(node, text) {
-    if (INSTANT) { node.textContent = text; return; }
-    const a = el('span'), b = el('span');
-    b.style.visibility = 'hidden'; // the untyped rest holds the card's final height so nothing jumps
-    node.textContent = '';
-    node.append(a, b);
-    let i = 0;
-    const step = function () {
-      i++;
-      a.textContent = text.slice(0, i);
-      b.textContent = text.slice(i);
-      if (i < text.length) setTimeout(step, 16); else node.textContent = text;
-    };
-    step();
-  }
-
-  function renderHeader() {
-    caseLabel.textContent = mode === 'daily' ? 'Case no. ' + number : mode === 'past' ? 'Past case no. ' + number : 'Practice case ' + number;
-    diffPill.hidden = false;
-    diffPill.textContent = '';
-    const meter = el('span', 'meter');
-    meter.setAttribute('aria-hidden', 'true');
-    for (let k = 0; k < 4; k++) meter.appendChild(el('i', k <= cs.unsure ? 'on' : ''));
-    diffPill.append(meter, document.createTextNode(cs.difficulty));
-    btnDaily.hidden = mode === 'daily';
-    btnPractice.textContent = mode === 'practice' ? 'Another practice case' : 'Practice case';
-    footNote.textContent = mode === 'daily' ? 'A new case opens every day at midnight.' : 'Only today\u2019s case counts towards your streak.';
-  }
-
-  function witnessCard(attr, kind, freshAttr, cut) {
-    const def = E.ATTRS[attr];
-    const holder = kind === 'open' ? el('button', 'wcard') : el('div', 'wcard ' + kind + (attr === freshAttr ? ' fresh' : ''));
-    if (kind === 'open') { holder.type = 'button'; holder.dataset.attr = attr; holder.disabled = false; }
-    const ico = el('span', 'wicon');
-    ico.insertAdjacentHTML('beforeend', F.icon(attr));
-    const body = el('span');
-    body.appendChild(el('span', 'wrole', 'The ' + def.witness));
-    if (kind === 'open') {
-      body.appendChild(el('span', 'wprompt', 'Ask about ' + def.topic));
-      holder.append(ico, body, el('span', 'wgo', 'Ask'));
-    } else {
-      const say = el('span', 'wsay');
-      say.dataset.full = cs.statements[attr].text;
-      body.appendChild(say);
-      if (kind === 'asked') {
-        if (attr === freshAttr) typeInto(say, cs.statements[attr].text); else say.textContent = cs.statements[attr].text;
-        const badge = el('span', 'wcut' + (cut ? '' : ' zero'), cut ? '\u2212' + cut : '0');
-        badge.setAttribute('aria-label', cut ? 'ruled out ' + plural(cut, 'suspect') : 'ruled out nobody');
-        badge.title = cut ? 'Ruled out ' + plural(cut, 'suspect') : 'Ruled out nobody';
-        holder.append(ico, body, badge);
+      if (r.name === 'ranked') {
+        if (!S.me) { go('#/'); openAuth('login', 'Sign in to play ranked.'); return; }
+        const d = await api('/api/ranked');
+        S.me = Object.assign({ username: S.me.username }, d.ladder);
+        drawAccount(); startCase(d);
       } else {
-        say.textContent = cs.statements[attr].text;
-        holder.append(ico, body);
+        startCase(await api('/api/play?id=' + encodeURIComponent(r.id)));
       }
+    } catch (e) {
+      if (e.status === 401) { S.me = null; drawAccount(); go('#/'); openAuth('login', 'Your session ended. Sign in again.'); return; }
+      view.innerHTML = `<div class="card"><h2>Case not available</h2><p>${esc(e.status === 404 ? 'That case does not exist.' : e.message)}</p><button class="btn primary" data-act="home">Back to the menu</button></div>`;
     }
-    return holder;
   }
 
-  function renderCards(freshAttr) {
-    cards.textContent = '';
-    E.ORDER.forEach(function (attr) {
-      const li = el('li');
-      const idx = st.asked.indexOf(attr);
-      if (idx !== -1) {
-        const cut = E.consistent(cs, st.asked.slice(0, idx)).length - E.consistent(cs, st.asked.slice(0, idx + 1)).length;
-        li.appendChild(witnessCard(attr, 'asked', freshAttr, cut));
-      } else if (finished()) {
-        li.appendChild(witnessCard(attr, 'missed', null, 0));
-      } else {
-        li.appendChild(witnessCard(attr, 'open', null, 0));
-      }
-      cards.appendChild(li);
-    });
-    wCount.textContent = st.asked.length + ' of ' + E.ORDER.length + ' questioned';
+  // ---- home ------------------------------------------------------------------------------------------------
+  let clock;
+  function untilMidnight() {
+    const n = new Date(), m = new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1) - n;
+    const p = x => String(Math.floor(x)).padStart(2, '0');
+    return `${p(m / 3600000)}:${p((m / 60000) % 60)}:${p((m / 1000) % 60)}`;
   }
-
-  function renderWall(newlyOut) {
-    const r = live();
-    const done = finished();
-    let k = 0;
-    Array.prototype.forEach.call(wall.children, function (slot, i) {
-      const wrong = st.wrong.indexOf(i) !== -1;
-      const out = !wrong && r.indexOf(i) === -1;
-      const selected = st.selected === i;
-      const culprit = done && i === cs.culprit;
-      slot.classList.toggle('is-out', out);
-      slot.classList.toggle('is-wrong', wrong);
-      slot.classList.toggle('is-selected', selected);
-      slot.classList.toggle('is-culprit', culprit);
-      slot.style.setProperty('--d', (newlyOut && newlyOut.indexOf(i) !== -1 ? k++ * 45 : 0) + 'ms');
-      const pick = $('.pick', slot), stamp = $('.stamp', slot);
-      let label = 'Suspect ' + (i + 1) + ' ' + joinList(E.describe(cs.suspects[i])) + '.';
-      if (wrong) label += ' Alibi confirmed.';
-      else if (out) label += ' Ruled out.';
-      if (culprit) label += ' The culprit.';
-      pick.setAttribute('aria-label', label);
-      pick.setAttribute('aria-pressed', String(selected));
-      pick.disabled = done || wrong || out;
-      stamp.hidden = !(wrong || culprit);
-      stamp.className = 'stamp ' + (culprit ? 'guilty' : 'alibi');
-      stamp.textContent = culprit ? 'Guilty' : 'Alibi';
-    });
-  }
-
-  function renderStatus() {
-    const r = live();
-    remain.textContent = '';
-    if (st.status === 'won') remain.textContent = 'Case closed';
-    else if (st.status === 'lost') remain.textContent = 'Culprit at large';
-    else { remain.append(document.createTextNode(String(r.length)), el('span', null, r.length === 1 ? 'suspect left' : 'suspects left')); }
-    Array.prototype.forEach.call(pips.children, function (p, k) { p.classList.toggle('used', k < st.wrong.length); });
-    pips.setAttribute('aria-label', st.wrong.length + ' of ' + E.MAX_STRIKES + ' used');
-  }
-
-  function renderActions() {
-    if (finished()) { btnAccuse.textContent = 'View results'; btnAccuse.disabled = false; }
-    else if (st.selected == null) { btnAccuse.textContent = 'Select a suspect to accuse'; btnAccuse.disabled = true; }
-    else { btnAccuse.textContent = 'Accuse suspect ' + (st.selected + 1); btnAccuse.disabled = false; }
-    feedback.textContent = msg;
-  }
-
-  function render(freshAttr, newlyOut) {
-    renderHeader();
-    renderCards(freshAttr);
-    renderWall(newlyOut);
-    renderStatus();
-    renderActions();
-  }
-
-  /* ---------- Actions ---------- */
-  function ask(attr) {
-    if (st.status !== 'playing' || st.asked.indexOf(attr) !== -1) return;
-    const before = live();
-    st.asked.push(attr);
-    st.log.push('a');
-    const r = live();
-    const gone = before.filter(function (i) { return r.indexOf(i) === -1; });
-    const who = 'The ' + E.ATTRS[attr].witness;
-    if (r.length === 1) {
-      st.selected = r[0];
-      msg = who + ' rules out ' + plural(gone.length, 'suspect') + '. Only suspect ' + (r[0] + 1) + ' fits. Make the accusation.';
+  function recOf(id) { return local.cases[id]; }
+  function drawHome() {
+    clearInterval(clock);
+    if (route.name !== 'home') return;
+    const n = today(), id = 'd-' + n, rec = recOf(id);
+    const dailyState = rec && rec.done ? (rec.correct ? `Solved on try ${rec.tries}` : 'Not solved') : rec && rec.tries ? `${rec.tries} wrong so far` : 'Not started';
+    const past = [];
+    for (let k = 1; k <= 14 && n - k >= 1; k++) {
+      const r = recOf('d-' + (n - k));
+      past.push(`<button class="past-btn ${r && r.done ? (r.correct ? 'won' : 'lost') : ''}" data-act="open" data-id="d-${n - k}"><span class="n">#${n - k}</span><span class="s">${r && r.done ? (r.correct ? 'Solved' : 'Missed') : 'Play'}</span></button>`);
+    }
+    let ladder;
+    if (S.me) {
+      const nt = Rules.nextTitle(S.me.mmr);
+      const pct = Math.max(0, Math.min(100, Math.round((S.me.mmr / Rules.SHERLOCK) * 100)));
+      ladder = `<h2>Ranked ladder</h2>
+        <p class="big-mmr"><span>${S.me.mmr}</span> <small>${esc(S.me.title)}${S.me.rank ? ` \u00b7 rank ${S.me.rank}` : ''}</small></p>
+        <div class="bar-track" role="img" aria-label="${S.me.mmr} of ${Rules.SHERLOCK} rating to reach Sherlock"><i style="width:${pct}%"></i></div>
+        <p class="muted">${nt ? `${nt.min - S.me.mmr} to ${esc(nt.name)}.` : 'You have reached the top rung.'} One accusation per case, and the case is picked near your rating.</p>
+        <button class="btn primary" data-act="ranked">Play ranked</button>`;
+    } else if (S.ladder) {
+      ladder = `<h2>Ranked ladder</h2><p>Sign in to get a rating, climb from 1000 to Sherlock (2000) and join the live leaderboard.</p><button class="btn primary" data-act="auth">Sign in or create an account</button>`;
     } else {
-      if (st.selected != null && r.indexOf(st.selected) === -1) st.selected = null;
-      msg = gone.length
-        ? who + ' rules out ' + plural(gone.length, 'suspect') + '. ' + r.length + ' still fit.'
-        : who + ' ruled nobody out. ' + r.length + ' still fit.';
+      ladder = `<h2>Ranked ladder</h2><p class="muted">The ladder and leaderboard are opening soon. Daily and practice cases work now.</p>`;
     }
-    sr.textContent = who + ' says: ' + cs.statements[attr].text + ' ' + msg;
-    persist();
-    render(attr, gone);
+    view.innerHTML = `
+      <section class="home">
+        <p class="lede">Nine suspects stand in a photograph. Witnesses tell you what they saw, but some of them are lying. Work out who did it.</p>
+        <article class="card daily">
+          <p class="kicker">Today \u00b7 Case #${n}</p>
+          <h2>The daily case</h2>
+          <p>Same case for everyone, two accusations. ${S.me ? 'Your result is rated.' : 'Sign in to have it rated.'}</p>
+          <p class="state">${esc(dailyState)}</p>
+          <button class="btn primary big" data-act="open" data-id="${id}">${rec && rec.done ? 'Review the case' : rec && rec.tries ? 'Continue the case' : 'Open the case file'}</button>
+          <p class="muted next">Next case in <span id="clock">${untilMidnight()}</span></p>
+        </article>
+        <article class="card ladder">${ladder}</article>
+        <section class="card practice">
+          <h2>Practice</h2>
+          <p class="muted">Unrated cases. Pick how hard you want it.</p>
+          <div class="tiers">${TIERS.map(t => `<button class="tier" data-act="practice" data-tier="${t.key}"><b>${esc(t.name)}</b><span>${t.target}</span></button>`).join('')}</div>
+        </section>
+        ${past.length ? `<section class="card"><h2>Earlier daily cases</h2><div class="past-grid">${past.join('')}</div></section>` : ''}
+      </section>`;
+    clock = setInterval(() => { const c = $('#clock'); if (c) { c.textContent = untilMidnight(); if (c.textContent.startsWith('00:00:0')) drawHome(); } else clearInterval(clock); }, 1000);
   }
 
-  function select(i) {
-    if (st.status !== 'playing' || live().indexOf(i) === -1) return;
-    // The last suspect standing stays selected, so a second tap never undoes the obvious accusation.
-    st.selected = (st.selected === i && live().length > 1) ? null : i;
-    renderWall();
-    renderActions();
-  }
-
-  function accuse() {
-    if (finished()) { openResult(); return; }
-    if (st.selected == null) return;
-    const i = st.selected;
-    st.selected = null;
-    if (i === cs.culprit) {
-      st.status = 'won';
-      st.log.push('w');
-      msg = 'Case closed.';
-      if (mode === 'daily') recordResult(true);
-      persist();
-      render();
-      sr.textContent = 'Suspect ' + (i + 1) + ' is guilty. Case closed.';
-      after(INSTANT ? 0 : 900, openResult);
-      return;
+  // ---- the case file ---------------------------------------------------------------------------------------
+  function startCase(d) {
+    const rec = local.cases[d.id] || (local.cases[d.id] = blankRec());
+    if (d.state) { // signed in: the server's count of tries wins
+      rec.tries = d.state.tries; rec.picks = d.state.picks || rec.picks; rec.done = d.state.done; rec.correct = d.state.correct;
+      if (d.state.reveal) rec.reveal = d.state.reveal;
+      rec.wrong = rec.picks.filter((p, i) => !(rec.done && rec.correct && i === rec.picks.length - 1));
     }
-    st.wrong.push(i);
-    st.log.push('x');
-    if (st.wrong.length >= E.MAX_STRIKES) {
-      st.status = 'lost';
-      st.log.push('l');
-      msg = 'The culprit got away.';
-      if (mode === 'daily') recordResult(false);
-      persist();
-      render();
-      after(INSTANT ? 0 : 900, openResult);
-      return;
+    rec.rating = d.case.rating; rec.title = d.case.title;
+    S.cur = { id: d.id, kind: d.kind, number: d.number, max: d.maxTries, data: d.case, rec, selected: null, doubtCap: d.case.liars };
+    saveLocal();
+    drawCase();
+  }
+  function linkify(text, data) {
+    const names = data.suspects.map(s => s.short).concat(data.witnesses.map(w => w.short));
+    const re = new RegExp('\\b(' + names.map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')\\b', 'g');
+    const sIdx = {}, wIdx = {};
+    data.suspects.forEach(s => { sIdx[s.short] = s.i; }); data.witnesses.forEach(w => { wIdx[w.short] = w.i; });
+    let out = '', last = 0, m;
+    while ((m = re.exec(text))) {
+      out += esc(text.slice(last, m.index));
+      out += m[1] in sIdx ? `<button type="button" class="ref" data-act="ref" data-i="${sIdx[m[1]]}">${esc(m[1])}</button>` : `<button type="button" class="ref wref" data-act="wref" data-w="${wIdx[m[1]]}">${esc(m[1])}</button>`;
+      last = re.lastIndex;
     }
-    msg = 'Suspect ' + (i + 1) + ' has an alibi. That costs ' + E.WRONG_COST + ' points.';
-    const r = live();
-    if (r.length === 1) { st.selected = r[0]; msg += ' Only suspect ' + (r[0] + 1) + ' is left.'; }
-    sr.textContent = msg;
-    persist();
-    render();
+    return out + esc(text.slice(last));
   }
-
-  /* ---------- Record ---------- */
-  function emptyStats() { return { played: 0, wins: 0, streak: 0, best: 0, lastWinDay: 0, dist: {} }; }
-  function loadStats() {
-    const s = store.get(KEY_STATS);
-    return s && typeof s === 'object' ? Object.assign(emptyStats(), s, { dist: Object.assign({}, s.dist) }) : emptyStats();
-  }
-  function recordResult(won) {
-    const s = loadStats();
-    s.played++;
-    if (won) {
-      s.wins++;
-      s.streak = s.lastWinDay === number - 1 ? s.streak + 1 : 1;
-      s.lastWinDay = number;
-      s.best = Math.max(s.best, s.streak);
-      const k = Math.min(pointsNow(), 6);
-      s.dist[k] = (s.dist[k] || 0) + 1;
+  function drawCase() {
+    const c = S.cur, d = c.data, rec = c.rec, done = rec.done, rv = rec.reveal;
+    const liars = rv ? new Set(rv.liars) : new Set();
+    const doubts = Object.keys(rec.marks).filter(w => rec.marks[w] === 'd').length;
+    const slots = d.suspects.map(s => {
+      const out = rec.out.includes(s.i), wrong = rec.wrong.includes(s.i), guilty = done && rv && rv.culprit === s.i, sel = c.selected === s.i;
+      const cls = ['slot', out && 'is-out', wrong && 'is-wrong', guilty && 'is-culprit', sel && 'is-selected'].filter(Boolean).join(' ');
+      return `<div class="${cls}" data-slot="${s.i}">
+        <button class="pick" type="button" data-act="pick" data-i="${s.i}" aria-pressed="${sel}" aria-label="Suspect ${s.i + 1}, ${esc(s.name)}, ${esc(s.role)}. ${esc(traits(s).join(', '))}.${out ? ' Crossed off.' : ''}${wrong ? ' Cleared by a wrong accusation.' : ''}">${Figures.suspect(s)}<span class="plate">${s.i + 1}</span>${guilty ? '<span class="stamp guilty">Guilty</span>' : wrong ? '<span class="stamp alibi">Innocent</span>' : ''}</button>
+        <span class="nm">${esc(s.short)}</span></div>`;
+    }).join('');
+    const sel = c.selected !== null ? d.suspects[c.selected] : null;
+    const strip = sel
+      ? `<div class="strip"><div class="strip-main"><b>${sel.i + 1}. ${esc(sel.name)}</b><span class="role">${esc(sel.role)}</span><p class="note">${esc(sel.note)}</p><p class="traits">${traits(sel).map(t => `<span>${esc(t)}</span>`).join('')}</p></div>
+          ${done ? '' : `<button class="btn" type="button" data-act="cross" data-i="${sel.i}" aria-pressed="${rec.out.includes(sel.i)}">${rec.out.includes(sel.i) ? 'Put back' : 'Cross off'}</button>`}</div>`
+      : `<div class="strip empty"><p>Tap a suspect to read their file. ${done ? '' : 'Cross people off as you rule them out.'}</p></div>`;
+    const stmts = d.witnesses.map(w => {
+      const mk = rec.marks[w.i] || '', lied = done && rv ? liars.has(w.i) : null;
+      return `<li class="stmt ${mk === 't' ? 'trust' : mk === 'd' ? 'doubt' : ''} ${lied === true ? 'lied' : lied === false ? 'honest' : ''}" data-w="${w.i}">
+        <div class="stmt-head"><span class="avatar" style="--av:${AVATARS[w.i % AVATARS.length]}" aria-hidden="true">${esc(initials(w.name))}</span>
+          <div class="who"><b>${esc(w.name)}</b><span class="role">${esc(w.role)}</span></div>
+          ${done ? `<span class="verdict ${lied ? 'bad' : 'good'}">${lied ? 'Lied' : 'Honest'}</span>` : `<div class="seg" role="group" aria-label="Your verdict on ${esc(w.short)}">
+            <button type="button" data-act="mark" data-w="${w.i}" data-m="t" aria-pressed="${mk === 't'}">Trust</button><button type="button" data-act="mark" data-w="${w.i}" data-m="d" aria-pressed="${mk === 'd'}">Doubt</button></div>`}
+        </div><blockquote>${linkify(w.text, d)}</blockquote></li>`;
+    }).join('');
+    const left = c.max - rec.tries;
+    let bar;
+    if (done) {
+      bar = `<p class="bar-msg">${rec.correct ? 'Case closed.' : 'The ' + esc(d.word) + ' got away.'}</p><div class="bar-btns"><button class="btn primary" data-act="results">See results</button></div>`;
     } else {
-      s.streak = 0;
+      bar = `<p class="bar-msg" id="feedback">${rec.tries ? `Not ${esc(d.suspects[rec.picks[rec.picks.length - 1]].short)}. ` : ''}${c.kind === 'ranked' ? 'You get one accusation. Make it count.' : left === 1 ? 'One accusation left.' : `${left} accusations.`}</p>
+        <div class="bar-btns">${c.kind === 'ranked' ? '<button class="btn quiet" data-act="giveup">Give up</button>' : ''}<button class="btn primary big" id="btnAccuse" data-act="accuse" ${sel && !rec.out.includes(sel.i) ? '' : 'disabled'}>${sel ? (rec.out.includes(sel.i) ? esc(sel.short) + ' is crossed off' : 'Accuse ' + esc(sel.short)) : 'Select a suspect to accuse'}</button></div>`;
     }
-    store.set(KEY_STATS, s);
+    view.innerHTML = `
+      <section class="case" data-id="${esc(c.id)}">
+        <div class="case-top"><button class="btn quiet back" data-act="home">\u2190 Menu</button><span class="chip" title="Estimated difficulty of this case"><b>${d.rating}</b> ${esc(d.tier)}</span></div>
+        <p class="kicker">${esc(kicker(c))}</p>
+        <h2 class="case-title">${esc(d.title)}</h2>
+        <article class="brief"><p>${esc(d.intro)}</p><p>${esc(d.photo)}</p>
+          <p class="rule"><strong>${esc(d.rule)}</strong> Honest witnesses say true things. Liars say false things.</p></article>
+        <div class="stage">
+          <section class="witnesses" aria-labelledby="wHead">
+            <div class="panel-head"><h3 id="wHead">Witness statements</h3>${d.liars && !done ? `<span class="count ${doubts > d.liars ? 'over' : ''}" title="How many witnesses you currently doubt">Doubting ${doubts} of ${d.liars}</span>` : ''}</div>
+            <ol class="stmts">${stmts}</ol>
+          </section>
+          <section class="lineup-col" aria-label="The photograph">
+            <div class="wall" id="wall">${slots}</div>${strip}
+          </section>
+        </div>
+        <div class="actionbar">${bar}</div>
+      </section>`;
   }
 
-  /* ---------- Dialogs ---------- */
-  function stopCountdown() { if (timer) { clearInterval(timer); timer = null; } }
-  function openDialog(build) {
-    lastFocus = document.activeElement;
-    stopCountdown();
-    dlgBody.textContent = '';
-    build(dlgBody);
-    if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); }
-    else dlg.setAttribute('open', '');
+  // ---- actions ---------------------------------------------------------------------------------------------
+  const save = () => { saveLocal(); };
+  function pulse(sel) {
+    const el = $(sel); if (!el) return;
+    const r = el.getBoundingClientRect();
+    if (r.top < 0 || r.bottom > innerHeight) el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
   }
-  function closeDialog() {
-    stopCountdown();
-    if (typeof dlg.close === 'function') { if (dlg.open) dlg.close(); }
-    else dlg.removeAttribute('open');
-    if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
+  function pick(i) { const c = S.cur; c.selected = c.selected === i ? null : i; drawCase(); const b = $(`.pick[data-i="${i}"]`); if (b) b.focus({ preventScroll: true }); }
+  function mark(w, m) { const r = S.cur.rec; r.marks[w] = r.marks[w] === m ? '' : m; if (!r.marks[w]) delete r.marks[w]; save(); drawCase(); const b = $(`[data-act="mark"][data-w="${w}"][data-m="${m}"]`); if (b) b.focus({ preventScroll: true }); }
+  function cross(i) { const r = S.cur.rec; const k = r.out.indexOf(i); if (k >= 0) r.out.splice(k, 1); else r.out.push(i); save(); drawCase(); }
+
+  function confirmAccuse() {
+    const c = S.cur, s = c.data.suspects[c.selected];
+    const left = c.max - c.rec.tries;
+    dlgBody.innerHTML = `<h2>Accuse ${esc(s.name)}?</h2>
+      <p>${esc(s.role.charAt(0).toUpperCase() + s.role.slice(1))}, suspect ${s.i + 1}.</p>
+      <p>${c.kind === 'ranked' ? 'This is your only accusation. A wrong one costs rating.' : left > 1 ? `You will have ${left - 1} accusation left if you are wrong.` : 'This is your last accusation.'}</p>
+      <div class="dlg-actions"><button class="btn primary" data-act="doaccuse">Accuse ${esc(s.short)}</button><button class="btn" data-act="close">Keep thinking</button></div>`;
+    openDlg();
   }
-  const dialogOpen = () => dlg.open || dlg.hasAttribute('open');
-  function heading(text) { const h = el('h2', null, text); h.id = 'dlgTitle'; return h; }
-  function button(label, cls, onClick) {
-    const b = el('button', 'btn' + (cls ? ' ' + cls : ''), label);
-    b.type = 'button';
-    b.addEventListener('click', onClick);
-    return b;
+  async function doAccuse() {
+    const c = S.cur;
+    if (!c || S.busy || c.rec.done || c.selected === null) return;
+    S.busy = true;
+    const i = c.selected;
+    try {
+      const r = c.kind === 'ranked' ? await api('/api/ranked', { suspect: i }) : await api('/api/play', { id: c.id, suspect: i, tries: c.rec.tries });
+      closeDlg(); applyResult(r, i);
+    } catch (e) {
+      closeDlg();
+      if (e.status === 429 && e.body && e.body.error === 'too-fast') toast(`Read the statements first. You can accuse in ${Math.ceil((e.body.wait || 1000) / 1000)} seconds.`);
+      else toast(e.message);
+    } finally { S.busy = false; }
+  }
+  async function giveUp() {
+    dlgBody.innerHTML = `<h2>Give up this case?</h2><p>It counts as a failed case and costs rating, then you can start a new one.</p>
+      <div class="dlg-actions"><button class="btn primary" data-act="dogiveup">Give up</button><button class="btn" data-act="close">Keep thinking</button></div>`;
+    openDlg();
+  }
+  async function doGiveUp() {
+    if (S.busy) return; S.busy = true;
+    try { const r = await api('/api/ranked', { forfeit: true }); closeDlg(); applyResult(r, null); } catch (e) { closeDlg(); toast(e.message); } finally { S.busy = false; }
+  }
+  function applyResult(r, i) {
+    const c = S.cur, rec = c.rec;
+    if (i !== null && !rec.picks.includes(i)) rec.picks.push(i);
+    rec.tries = r.tries !== undefined ? r.tries : rec.tries + 1;
+    if (!r.correct && i !== null) { if (!rec.wrong.includes(i)) rec.wrong.push(i); rec.out = rec.out.filter(x => x !== i); }
+    if (r.final) {
+      rec.done = true; rec.correct = !!r.correct; rec.reveal = r.reveal; rec.mmr = r.mmr || null;
+      if (r.ladder && S.me) S.me = Object.assign({ username: S.me.username }, r.ladder);
+      if (r.mmr && S.me) { S.me.mmr = r.mmr.after; S.me.title = r.mmr.title; }
+      if (r.rank && S.me) S.me.rank = r.rank;
+      if (c.kind === 'daily') recordDaily(c, rec);
+      c.selected = rec.reveal.culprit;
+    } else { c.selected = null; }
+    save(); drawAccount(); drawCase();
+    if (r.final) showResults();
+    else { toast(`Not ${c.data.suspects[i].short}. They are cleared.`); }
+  }
+  function recordDaily(c, rec) {
+    const st = local.stats;
+    if (rec.counted) return;
+    rec.counted = true;
+    st.played++; st.tries[rec.correct ? rec.tries : 0] = (st.tries[rec.correct ? rec.tries : 0] || 0) + 1;
+    if (rec.correct) { st.solved++; st.streak = st.last === c.number - 1 || st.last === c.number ? st.streak + 1 : 1; st.best = Math.max(st.best, st.streak); }
+    else st.streak = 0;
+    st.last = c.number;
   }
 
-  function statsBlock(parent, highlight) {
-    const s = loadStats();
-    const today = E.dayNumber(new Date());
-    const current = s.lastWinDay >= today - 1 ? s.streak : 0;
-    const grid = el('div', 'stat-grid');
-    [[s.played, 'Played'], [s.played ? Math.round(100 * s.wins / s.played) : 0, 'Win %'], [current, 'Streak'], [s.best, 'Best streak']].forEach(function (p) {
-      const box = el('div', 'stat');
-      box.append(el('span', 'num', String(p[0])), el('span', 'lbl', p[1]));
-      grid.appendChild(box);
-    });
-    parent.appendChild(grid);
-    const dist = el('div', 'dist');
-    dist.appendChild(el('h3', null, 'Solved in this many points'));
-    const counts = [];
-    for (let k = 1; k <= 6; k++) counts.push(s.dist[k] || 0);
-    const max = Math.max.apply(null, counts.concat([1]));
-    counts.forEach(function (c, idx) {
-      const row = el('div', 'dist-row');
-      const bar = el('span', 'bar' + (highlight === idx + 1 ? ' now' : ''), String(c));
-      bar.style.width = Math.max(8, Math.round(100 * c / max)) + '%';
-      row.append(el('span', null, idx === 5 ? '6+' : String(idx + 1)), bar);
-      dist.appendChild(row);
-    });
-    parent.appendChild(dist);
-  }
-
-  function shareUrl() {
-    if (!/^https?:$/.test(location.protocol)) return '';
-    return location.origin + location.pathname + (mode === 'daily' ? '' : '#case-' + number);
-  }
+  // ---- results & sharing -----------------------------------------------------------------------------------
   function shareText() {
-    const squares = [];
-    st.log.forEach(function (x) {
-      if (x === 'a') squares.push('\uD83D\uDFE8');
-      else if (x === 'x') squares.push('\uD83D\uDFE5', '\uD83D\uDFE5');
-      else if (x === 'w') squares.push('\uD83D\uDFE9');
-      else if (x === 'l') squares.push('\u2B1B');
-    });
-    const head = mode === 'practice'
-      ? 'Nine Suspects, practice case ' + number + ' (' + cs.difficulty + ')'
-      : 'Nine Suspects No. ' + number + ' (' + cs.difficulty + ')';
-    const lines = [head, st.status === 'won' ? E.rating(pointsNow()) + ': ' + plural(pointsNow(), 'point') : 'The culprit got away', squares.join('')];
-    const url = shareUrl();
-    if (url) lines.push(url);
+    const c = S.cur, rec = c.rec, d = c.data;
+    const head = c.kind === 'daily' ? `Nine Suspects #${c.number}` : c.kind === 'ranked' ? 'Nine Suspects ranked' : 'Nine Suspects practice';
+    const row = (c.kind === 'ranked' ? '' : '\ud83d\udfe5'.repeat(Math.max(0, rec.tries - (rec.correct ? 1 : 0)))) + (rec.correct ? '\ud83d\udfe9' : '\u2b1b');
+    const lines = [`${head} \u00b7 ${d.title}`, `Rated ${d.rating} (${d.tier}) \u00b7 ${d.liars ? d.liars + ' of ' + d.witnesses.length + ' witnesses lying' : 'no liars'}`,
+      `${row} ${rec.correct ? (c.kind === 'ranked' ? 'Solved' : 'Solved on try ' + rec.tries) : 'Got away'}${rec.mmr ? ` \u00b7 ${rec.mmr.delta >= 0 ? '+' : ''}${rec.mmr.delta} rating` : ''}`, location.origin];
     return lines.join('\n');
   }
-  function copyShare(pre, btn) {
-    const label = btn.textContent;
-    const done = function (text) { btn.textContent = text; setTimeout(function () { btn.textContent = label; }, 2500); };
-    const fallback = function () {
-      try { const r = document.createRange(); r.selectNodeContents(pre); const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r); } catch (e) { /* ignore */ }
-      done('Selected. Copy it now');
-    };
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(pre.textContent).then(function () { done('Copied'); }, fallback);
-    else fallback();
+  function showResults() {
+    const c = S.cur, rec = c.rec, d = c.data, rv = rec.reveal;
+    if (!rv) return;
+    const cul = d.suspects[rv.culprit], liars = rv.liars.map(w => d.witnesses[w].short);
+    const m = rec.mmr;
+    const next = c.kind === 'ranked' ? '<button class="btn primary" data-act="ranked">Next ranked case</button>'
+      : c.kind === 'practice' ? `<button class="btn primary" data-act="practice" data-tier="${(c.id.match(/^p-(\d)/) || [0, 2])[1]}">Another practice case</button>` : '';
+    dlgBody.innerHTML = `
+      <h2>${rec.correct ? 'Case closed' : `The ${esc(d.word)} got away`}</h2>
+      <p class="culprit-line"><b>${esc(cul.name)}</b>, ${esc(cul.role)}, was the ${esc(d.word)}. Suspect ${cul.i + 1}: ${esc(traits(cul).join(', '))}.</p>
+      <p>${liars.length ? `Lying: <b>${esc(liars.join(', '))}</b>. Everyone else told the truth.` : 'Everyone told the truth.'}</p>
+      ${m ? `<div class="mmr-line"><span class="mmr-new">${m.after}</span><span class="mmr-d ${m.delta >= 0 ? 'up' : 'down'}">${m.delta >= 0 ? '+' : ''}${m.delta}</span><span class="muted">${esc(m.title)}${S.me && S.me.rank ? ` \u00b7 rank ${S.me.rank}` : ''}</span></div>`
+        : c.kind === 'daily' && !S.me && S.ladder ? '<p class="muted">Sign in before your next daily case to have it rated.</p>' : ''}
+      <pre class="share" id="shareText">${esc(shareText())}</pre>
+      <div class="dlg-actions"><button class="btn primary" data-act="share">Share result</button>${next}<button class="btn" data-act="home">Menu</button></div>`;
+    openDlg();
+  }
+  async function share() {
+    const txt = shareText();
+    try {
+      if (navigator.share && matchMedia('(pointer: coarse)').matches) { await navigator.share({ text: txt }); return; }
+      await navigator.clipboard.writeText(txt); toast('Result copied.');
+    } catch (e) {
+      const el = $('#shareText'); if (el) { const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
+      toast('Select the text above and copy it.');
+    }
   }
 
-  function openResult() {
-    openDialog(function (body) {
-      const won = st.status === 'won';
-      const pts = pointsNow();
-      body.appendChild(heading(won ? 'Case closed' : 'The culprit got away'));
-      if (won) {
-        const line = el('p', 'rating-line');
-        line.append(el('span', 'rating', E.rating(pts)), el('span', 'pts', plural(pts, 'point')));
-        body.appendChild(line);
-        body.appendChild(el('p', null, plural(st.asked.length, 'witness', 'witnesses').replace('witnesss', 'witnesses') + ' questioned, ' + plural(st.wrong.length, 'wrong accusation') + '.'));
-      } else {
-        body.appendChild(el('p', null, 'Three wrong accusations. The culprit was suspect ' + (cs.culprit + 1) + '.'));
-      }
-      body.appendChild(el('p', 'culprit-line', 'Suspect ' + (cs.culprit + 1) + ' ' + joinList(E.describe(cs.suspects[cs.culprit])) + '.'));
-      const names = cs.fastest.map(function (a) { return 'the ' + E.ATTRS[a].witness; });
-      body.appendChild(el('p', 'route', won && pts === cs.par
-        ? 'You found the fastest route: ' + joinList(names) + '.'
-        : 'Fastest route: ' + joinList(names) + ' (' + plural(cs.par, 'point') + ').'));
-      const pre = el('pre', 'share', shareText());
-      body.appendChild(pre);
-      const actions = el('div', 'dlg-actions');
-      if (navigator.share) {
-        actions.appendChild(button('Share', 'primary', function () {
-          navigator.share({ text: pre.textContent }).catch(function () { /* share cancelled */ });
-        }));
-      }
-      const copy = button('Copy result', navigator.share ? '' : 'primary', function () { copyShare(pre, copy); });
-      actions.append(copy, button('Practice case', '', function () { closeDialog(); startPractice(); }));
-      body.appendChild(actions);
-      if (mode === 'daily') {
-        statsBlock(body, won ? Math.min(pts, 6) : 0);
-        const next = el('p', 'next');
-        body.appendChild(next);
-        const tick = function () {
-          const now = new Date();
-          if (E.dayNumber(now) !== number) { next.textContent = 'A new case is ready. Reload to play it.'; return; }
-          const end = new Date(now); end.setHours(24, 0, 0, 0);
-          const s = Math.max(0, Math.floor((end - now) / 1000));
-          next.textContent = 'Next case in ' + pad(Math.floor(s / 3600)) + ':' + pad(Math.floor((s % 3600) / 60)) + ':' + pad(s % 60);
-        };
-        tick();
-        timer = setInterval(tick, 1000);
-      }
-    });
-  }
-  function openStats() {
-    openDialog(function (body) {
-      body.appendChild(heading('Your record'));
-      statsBlock(body, 0);
-      body.appendChild(el('p', 'next', 'Results are kept in this browser only.'));
-    });
-  }
+  // ---- dialogs ---------------------------------------------------------------------------------------------
+  let boardTimer;
+  function openDlg() { if (!dlg.open) dlg.showModal(); }
+  function closeDlg() { clearInterval(boardTimer); if (dlg.open) dlg.close(); }
+  dlg.addEventListener('close', () => clearInterval(boardTimer));
+  dlg.addEventListener('click', e => { if (e.target === dlg) closeDlg(); });
+
   function openHelp() {
-    openDialog(function (body) {
-      body.appendChild(heading('How to play'));
-      body.appendChild(el('p', 'lead', 'One of nine suspects is the culprit. Find out who.'));
-      const list = el('ul', 'help-list');
-      [
-        'Question a witness. Each one tells you one thing about the culprit, and suspects who do not fit are ruled out for you.',
-        'Every witness you question costs 1 point. Every wrong accusation costs 2. Fewer points is better.',
-        'Some witnesses are not sure and give two options. The culprit is always one of them.',
-        'Look at who is left and ask the witness who can tell them apart.',
-        'Three wrong accusations and the culprit gets away. There is a new case every day, the same for everyone.',
-      ].forEach(function (t) { list.appendChild(el('li', null, t)); });
-      body.appendChild(list);
-      body.appendChild(button('Start investigating', 'primary', closeDialog));
-    });
-    store.set(KEY_HELP, 1);
+    dlgBody.innerHTML = `<h2>How to play</h2>
+      <ul class="help-list">
+        <li>One of the nine people in the photograph did it. Every witness gives one statement about the culprit.</li>
+        <li>The case file tells you <b>how many witnesses lie</b>. Honest witnesses are always right. Liars are always wrong.</li>
+        <li>Statements can describe looks, where someone stands, who it was not, or even other witnesses. Use <b>Trust</b> and <b>Doubt</b> to keep track of who you believe, and <b>Cross off</b> to rule suspects out. The game never checks your notes. The thinking is yours.</li>
+        <li>Each case has exactly one story that fits every statement, so there is always one culprit.</li>
+        <li>Tap a name inside a statement to find that person.</li>
+      </ul>
+      <h3>Reading the photograph</h3>
+      <ul class="help-list">
+        <li><b>Beside</b> means directly left, right, in front or behind. Never diagonal.</li>
+        <li>Left and right are as you see the photograph. The <b>back row</b> is the top row, the <b>front row</b> is the bottom.</li>
+        <li><b>Directly behind Vale</b> means the person standing in the row above Vale, in the same column.</li>
+        <li>Motives and background notes are flavour. Only the statements decide the case.</li>
+      </ul>
+      <h3>Scoring</h3>
+      <ul class="help-list"><li><b>Daily:</b> two accusations. <b>Ranked:</b> one. Your rating moves up when you solve a case rated above you and down when you miss one rated below you. Sherlock starts at 2000.</li></ul>`;
+    openDlg();
   }
-  function openPast() {
-    openDialog(function (body) {
-      body.appendChild(heading('Past cases'));
-      const today = E.dayNumber(new Date());
-      if (today < 2) { body.appendChild(el('p', null, 'There are no earlier cases yet. Come back tomorrow.')); return; }
-      body.appendChild(el('p', 'next', 'Play any earlier case. These do not count towards your streak.'));
-      const grid = el('div', 'past-grid');
-      for (let n = today - 1; n >= Math.max(1, today - 29); n--) {
-        const saved = store.get(keyCase(n));
-        const ok = validSaved(saved);
-        const cls = ok && saved.status === 'won' ? ' won' : ok && saved.status === 'lost' ? ' lost' : '';
-        const sub = ok && saved.status === 'won' ? 'Solved in ' + E.points(saved.asked.length, saved.wrong.length)
-          : ok && saved.status === 'lost' ? 'Got away'
-          : E.DIFFICULTY[E.unsureFor(n)];
-        const b = el('button', 'past-btn' + cls);
-        b.type = 'button';
-        b.append(el('span', 'n', String(n)), el('span', 's', sub));
-        b.setAttribute('aria-label', 'Case ' + n + ', ' + sub);
-        b.addEventListener('click', function () { closeDialog(); startCase(n); window.scrollTo(0, 0); });
-        grid.appendChild(b);
-      }
-      body.appendChild(grid);
-    });
+  function openRecord() {
+    const st = local.stats;
+    if (S.me) {
+      const m = S.me;
+      dlgBody.innerHTML = `<h2>${esc(m.username)}</h2>
+        <p class="big-mmr"><span>${m.mmr}</span> <small>${esc(m.title)}${m.rank ? ` \u00b7 rank ${m.rank}` : ''}</small></p>
+        <div class="stat-grid"><div class="stat"><span class="num">${m.played}</span><span class="lbl">Rated cases</span></div><div class="stat"><span class="num">${m.solved}</span><span class="lbl">Solved</span></div><div class="stat"><span class="num">${m.played ? Math.round(100 * m.solved / m.played) : 0}</span><span class="lbl">Solve %</span></div><div class="stat"><span class="num">${m.peak}</span><span class="lbl">Peak</span></div></div>
+        <h3>Daily record on this device</h3>${dailyStats()}
+        <div class="dlg-actions"><button class="btn" data-act="logout">Sign out</button></div>`;
+    } else {
+      dlgBody.innerHTML = `<h2>Your record</h2>${dailyStats()}${S.ladder ? '<p>Sign in to get a rating and join the leaderboard.</p><div class="dlg-actions"><button class="btn primary" data-act="auth">Sign in or create an account</button></div>' : ''}`;
+    }
+    openDlg();
+  }
+  function dailyStats() {
+    const st = local.stats, mx = Math.max(1, st.tries[1] || 0, st.tries[2] || 0, st.tries[0] || 0);
+    const row = (l, n, cls) => `<div class="dist-row"><span>${l}</span><div class="bar ${cls || ''}" style="width:${Math.max(8, Math.round(100 * n / mx))}%">${n}</div></div>`;
+    return `<div class="stat-grid"><div class="stat"><span class="num">${st.played}</span><span class="lbl">Played</span></div><div class="stat"><span class="num">${st.played ? Math.round(100 * st.solved / st.played) : 0}</span><span class="lbl">Solved %</span></div><div class="stat"><span class="num">${st.streak}</span><span class="lbl">Streak</span></div><div class="stat"><span class="num">${st.best}</span><span class="lbl">Best</span></div></div>
+      <div class="dist"><h3>Solved on</h3>${row('1', st.tries[1] || 0)}${row('2', st.tries[2] || 0)}${row('\u2715', st.tries[0] || 0)}</div>`;
+  }
+  function openAuth(mode, note) {
+    const reg = mode === 'register';
+    dlgBody.innerHTML = `<h2>${reg ? 'Create an account' : 'Sign in'}</h2>
+      ${note ? `<p class="muted">${esc(note)}</p>` : ''}
+      <div class="tabs" role="tablist"><button type="button" role="tab" aria-selected="${!reg}" data-act="authmode" data-mode="login">Sign in</button><button type="button" role="tab" aria-selected="${reg}" data-act="authmode" data-mode="register">Create account</button></div>
+      <form id="authForm" class="form" novalidate>
+        <label for="fUser">Username</label><input id="fUser" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="16" required>
+        ${reg ? '<p class="hint">3 to 16 letters, numbers or underscores. Shown on the leaderboard.</p>' : ''}
+        <label for="fPass">Password</label><input id="fPass" name="password" type="password" autocomplete="${reg ? 'new-password' : 'current-password'}" maxlength="128" required>
+        ${reg ? '<p class="hint">At least 8 characters.</p>' : ''}
+        <p class="form-error" id="fErr" role="alert" hidden></p>
+        <button class="btn primary big" type="submit" id="fGo">${reg ? 'Create account' : 'Sign in'}</button>
+      </form>`;
+    openDlg();
+    setTimeout(() => { const u = $('#fUser'); if (u) u.focus(); }, 30);
+  }
+  async function submitAuth(form) {
+    const reg = $('[role=tab][aria-selected=true]', form.parentNode).dataset.mode === 'register';
+    const err = $('#fErr'), go = $('#fGo');
+    err.hidden = true; go.disabled = true;
+    try {
+      const j = await api('/api/auth', { action: reg ? 'register' : 'login', username: form.username.value.trim(), password: form.password.value });
+      S.me = j.user; closeDlg(); drawAccount(); toast(`${reg ? 'Welcome' : 'Welcome back'}, ${j.user.username}.`);
+    } catch (e) { err.textContent = e.message; err.hidden = false; go.disabled = false; }
+  }
+  async function openBoard() {
+    dlgBody.innerHTML = '<h2>Leaderboard</h2><p class="muted" role="status">Loading\u2026</p>';
+    openDlg();
+    const draw = async () => {
+      let j;
+      try { j = await api('/api/leaderboard'); } catch (e) { return; }
+      if (!dlg.open || !$('#boardBody')) return;
+      const me = S.me && S.me.username;
+      $('#boardBody').innerHTML = j.offline ? '<p>The leaderboard opens soon.</p>' : !j.rows.length ? '<p>Nobody has played ranked yet. Be the first.</p>'
+        : `<ol class="board">${j.rows.map((r, i) => `<li class="${r.username === me ? 'me' : ''}"><span class="rk">${i + 1}</span><span class="un">${esc(r.username)}<small>${esc(r.title)}</small></span><span class="sv">${r.solved}/${r.played}</span><b class="mm">${r.mmr}</b></li>`).join('')}</ol><p class="muted">${j.total} player${j.total === 1 ? '' : 's'}. Updates every few seconds.</p>`;
+    };
+    dlgBody.innerHTML = '<h2>Leaderboard</h2><div id="boardBody"><p class="muted" role="status">Loading\u2026</p></div>';
+    await draw();
+    boardTimer = setInterval(draw, 10000);
   }
 
-  function startPractice() {
-    startCase(E.PRACTICE_MIN + Math.floor(Math.random() * 900000));
-    window.scrollTo(0, 0);
-  }
-
-  /* ---------- Wiring ---------- */
-  cards.addEventListener('click', function (e) {
-    const b = e.target.closest('button.wcard');
-    if (b && b.dataset.attr) ask(b.dataset.attr);
+  // ---- events ----------------------------------------------------------------------------------------------
+  document.addEventListener('click', async e => {
+    const t = e.target.closest('[data-act]');
+    if (!t) return;
+    const a = t.dataset.act;
+    if (a === 'home') { closeDlg(); go('#/'); }
+    else if (a === 'open') { closeDlg(); go('#/c/' + t.dataset.id); }
+    else if (a === 'ranked') { closeDlg(); if (location.hash === '#/ranked') { S.cur = null; onRoute(); } else go('#/ranked'); }
+    else if (a === 'practice') {
+      closeDlg(); t.disabled = true;
+      try { const d = await api('/api/play?mode=practice&tier=' + t.dataset.tier); location.hash = '#/c/' + d.id; } catch (er) { toast(er.message); t.disabled = false; }
+    }
+    else if (a === 'pick') pick(Number(t.dataset.i));
+    else if (a === 'ref') { const i = Number(t.dataset.i); S.cur.selected = i; drawCase(); pulse(`.slot[data-slot="${i}"]`); }
+    else if (a === 'wref') pulse(`.stmt[data-w="${t.dataset.w}"]`);
+    else if (a === 'mark') mark(Number(t.dataset.w), t.dataset.m);
+    else if (a === 'cross') cross(Number(t.dataset.i));
+    else if (a === 'accuse') confirmAccuse();
+    else if (a === 'doaccuse') doAccuse();
+    else if (a === 'giveup') giveUp();
+    else if (a === 'dogiveup') doGiveUp();
+    else if (a === 'results') showResults();
+    else if (a === 'share') share();
+    else if (a === 'close') closeDlg();
+    else if (a === 'auth') openAuth('login');
+    else if (a === 'authmode') openAuth(t.dataset.mode);
+    else if (a === 'logout') { try { await api('/api/auth', { action: 'logout' }); } catch (er) { /* ignore */ } S.me = null; closeDlg(); drawAccount(); if (route.name !== 'home') go('#/'); toast('Signed out.'); }
   });
-  wall.addEventListener('click', function (e) {
-    const b = e.target.closest('.pick');
-    if (b) select(parseInt(b.dataset.i, 10));
-  });
-  btnAccuse.addEventListener('click', accuse);
-  btnPractice.addEventListener('click', startPractice);
-  btnPast.addEventListener('click', openPast);
-  btnDaily.addEventListener('click', function () { startCase(E.dayNumber(new Date())); window.scrollTo(0, 0); });
+  document.addEventListener('submit', e => { if (e.target.id === 'authForm') { e.preventDefault(); submitAuth(e.target); } });
   $('#btnHelp').addEventListener('click', openHelp);
-  $('#btnStats').addEventListener('click', openStats);
-  $('#dlgClose').addEventListener('click', closeDialog);
-  dlg.addEventListener('click', function (e) { if (e.target === dlg) closeDialog(); });
-  dlg.addEventListener('close', stopCountdown);
+  $('#btnBoard').addEventListener('click', openBoard);
+  $('#btnAcct').addEventListener('click', () => (S.me || !S.ladder ? openRecord() : openAuth('login')));
+  $('#brand').addEventListener('click', () => go('#/'));
+  window.addEventListener('hashchange', onRoute);
 
-  document.addEventListener('keydown', function (e) {
-    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || dialogOpen()) return;
-    const t = e.target;
-    if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
-    if (e.key >= '1' && e.key <= '9') select(parseInt(e.key, 10) - 1);
-    else if (e.key === 'Enter' && st.status === 'playing' && st.selected != null && !(t && t.tagName === 'BUTTON')) accuse();
-  });
-  window.addEventListener('hashchange', route);
-  document.addEventListener('visibilitychange', function () {
-    // The page was left open past midnight: move to the new daily case.
-    if (document.visibilityState === 'visible' && mode === 'daily' && E.dayNumber(new Date()) !== number) { closeDialog(); route(); }
+  // keyboard: 1 to 9 select a suspect while playing
+  document.addEventListener('keydown', e => {
+    if (!S.cur || dlg.open || e.metaKey || e.ctrlKey || e.altKey || /input|textarea/i.test(e.target.tagName)) return;
+    if (/^[1-9]$/.test(e.key) && route.name !== 'home') pick(Number(e.key) - 1);
   });
 
-  route();
-  if (!store.get(KEY_HELP) && mode === 'daily' && !st.asked.length) openHelp();
+  // ---- start -----------------------------------------------------------------------------------------------
+  if (!LS.get('ns:v2:seen', false)) { LS.set('ns:v2:seen', true); setTimeout(openHelp, 400); }
+  refreshMe().then(() => { if (route.name === 'home') drawHome(); });
+  onRoute();
+  window.__NS = { S, local, api, go };
 })();

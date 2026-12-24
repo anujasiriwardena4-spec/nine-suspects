@@ -1,13 +1,11 @@
 {
   "name": "nine-suspects-tests",
   "private": true,
-  "description": "Engine simulations and UI checks for Nine Suspects. Run `npm install` here once.",
+  "description": "Engine, API and browser tests for Nine Suspects. The browser test needs Playwright with Chromium.",
   "scripts": {
-    "sim": "node sim.js",
+    "engine": "node engine.test.js 40",
+    "api": "node api.test.js",
     "ui": "node ui.test.js",
-    "test": "node sim.js && node ui.test.js"
-  },
-  "devDependencies": {
-    "jsdom": "^26.0.0"
+    "test": "node engine.test.js 20 && node api.test.js && node ui.test.js"
   }
 }
