@@ -5,6 +5,9 @@
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const view = $('#view'), dlg = $('#dlg'), dlgBody = $('#dlgBody');
   const TIERS = Rules.TIERS;
+  const CLUE_MAX = 3, FREE_CLUES = 1;
+  // Rewarded ads are optional. Until a publisher id is set in ads-config.js every clue is free.
+  const Ads = window.NS_Ads || { enabled: () => false, rewarded: () => Promise.resolve('unavailable') };
 
   // ---- local storage (notes, finished cases, your record when signed out) ---------------------------------
   const LS = {
@@ -17,7 +20,7 @@
     if (ids.length > 80) ids.slice(0, ids.length - 80).forEach(k => delete local.cases[k]);
     LS.set('ns:v2:cases', local.cases); LS.set('ns:v2:stats', local.stats);
   }
-  const blankRec = () => ({ out: [], marks: {}, picks: [], wrong: [], tries: 0, done: false, correct: false, reveal: null, mmr: null });
+  const blankRec = () => ({ out: [], marks: {}, picks: [], wrong: [], tries: 0, done: false, correct: false, reveal: null, mmr: null, clues: [] });
 
   // ---- server ----------------------------------------------------------------------------------------------
   async function api(path, body) {
@@ -106,6 +109,7 @@
     return `${p(m / 3600000)}:${p((m / 60000) % 60)}:${p((m / 1000) % 60)}`;
   }
   function recOf(id) { return local.cases[id]; }
+  function liveStreak(n) { const st = local.stats; return st.last >= n - 1 ? st.streak : 0; }
   function drawHome() {
     clearInterval(clock);
     if (route.name !== 'home') return;
@@ -137,7 +141,7 @@
           <p class="kicker">Today \u00b7 Case #${n}</p>
           <h2>The daily case</h2>
           <p>Same case for everyone, two accusations. ${S.me ? 'Your result is rated.' : 'Sign in to have it rated.'}</p>
-          <p class="state">${esc(dailyState)}</p>
+          <p class="state">${esc(dailyState)}${liveStreak(n) > 1 ? ` <span class="streak" title="Daily cases solved on consecutive days">\ud83d\udd25 ${liveStreak(n)} day streak</span>` : ''}</p>
           <button class="btn primary big" data-act="open" data-id="${id}">${rec && rec.done ? 'Review the case' : rec && rec.tries ? 'Continue the case' : 'Open the case file'}</button>
           <p class="muted next">Next case in <span id="clock">${untilMidnight()}</span></p>
         </article>
@@ -161,9 +165,11 @@
       rec.wrong = rec.picks.filter((p, i) => !(rec.done && rec.correct && i === rec.picks.length - 1));
     }
     rec.rating = d.case.rating; rec.title = d.case.title;
+    if (!Array.isArray(rec.clues)) rec.clues = [];
     S.cur = { id: d.id, kind: d.kind, number: d.number, max: d.maxTries, data: d.case, rec, selected: null, doubtCap: d.case.liars };
     saveLocal();
     drawCase();
+    if (d.state && !rec.done && d.state.clues > rec.clues.length) restoreClues(S.cur, d.state.clues);
   }
   function linkify(text, data) {
     const names = data.suspects.map(s => s.short).concat(data.witnesses.map(w => w.short));
@@ -204,12 +210,15 @@
         </div><blockquote>${linkify(w.text, d)}</blockquote></li>`;
     }).join('');
     const left = c.max - rec.tries;
+    const nextN = rec.clues.length + 1;
+    const cluePanel = rec.clues.length ? `<aside class="clues" aria-label="Clues you have taken"><h3>Clues</h3><ol>${rec.clues.map((t, i) => `<li><b>Clue ${i + 1}</b> ${linkify(t, d)}</li>`).join('')}</ol></aside>` : '';
+    const clueBtn = c.kind === 'ranked' || nextN > CLUE_MAX ? '' : `<button class="btn" type="button" data-act="clue">Clue ${nextN} of ${CLUE_MAX}${clueGated(nextN) ? ' (watch ad)' : ''}</button>`;
     let bar;
     if (done) {
       bar = `<p class="bar-msg">${rec.correct ? 'Case closed.' : 'The ' + esc(d.word) + ' got away.'}</p><div class="bar-btns"><button class="btn primary" data-act="results">See results</button></div>`;
     } else {
       bar = `<p class="bar-msg" id="feedback">${rec.tries ? `Not ${esc(d.suspects[rec.picks[rec.picks.length - 1]].short)}. ` : ''}${c.kind === 'ranked' ? 'You get one accusation. Make it count.' : left === 1 ? 'One accusation left.' : `${left} accusations.`}</p>
-        <div class="bar-btns">${c.kind === 'ranked' ? '<button class="btn quiet" data-act="giveup">Give up</button>' : ''}<button class="btn primary big" id="btnAccuse" data-act="accuse" ${sel && !rec.out.includes(sel.i) ? '' : 'disabled'}>${sel ? (rec.out.includes(sel.i) ? esc(sel.short) + ' is crossed off' : 'Accuse ' + esc(sel.short)) : 'Select a suspect to accuse'}</button></div>`;
+        <div class="bar-btns">${c.kind === 'ranked' ? '<button class="btn quiet" data-act="giveup">Give up</button>' : clueBtn}<button class="btn primary big" id="btnAccuse" data-act="accuse" ${sel && !rec.out.includes(sel.i) ? '' : 'disabled'}>${sel ? (rec.out.includes(sel.i) ? esc(sel.short) + ' is crossed off' : 'Accuse ' + esc(sel.short)) : 'Select a suspect to accuse'}</button></div>`;
     }
     view.innerHTML = `
       <section class="case" data-id="${esc(c.id)}">
@@ -218,6 +227,7 @@
         <h2 class="case-title">${esc(d.title)}</h2>
         <article class="brief"><p>${esc(d.intro)}</p><p>${esc(d.photo)}</p>
           <p class="rule"><strong>${esc(d.rule)}</strong> Honest witnesses say true things. Liars say false things.</p></article>
+        ${cluePanel}
         <div class="stage">
           <section class="witnesses" aria-labelledby="wHead">
             <div class="panel-head"><h3 id="wHead">Witness statements</h3>${d.liars && !done ? `<span class="count ${doubts > d.liars ? 'over' : ''}" title="How many witnesses you currently doubt">Doubting ${doubts} of ${d.liars}</span>` : ''}</div>
@@ -302,13 +312,56 @@
     st.last = c.number;
   }
 
+  // ---- clues -----------------------------------------------------------------------------------------------
+  const clueGated = n => n > FREE_CLUES && Ads.enabled();
+  const fetchClue = async (id, n) => (await api(`/api/clue?id=${encodeURIComponent(id)}&n=${n}`)).text;
+  function askClue() {
+    const c = S.cur;
+    if (!c || S.busy || c.restoring || c.rec.done || c.kind === 'ranked') return;
+    const n = c.rec.clues.length + 1;
+    if (n > CLUE_MAX) return;
+    const rated = c.kind === 'daily' && !!S.me;
+    if (!rated && !clueGated(n)) { takeClue(); return; }
+    dlgBody.innerHTML = `<h2>Clue ${n} of ${CLUE_MAX}</h2>
+      ${rated ? '<p>This daily case is rated. If you use a clue, a solve counts as a second-try solve, so your rating gain is capped.</p>' : ''}
+      ${clueGated(n) ? '<p>Watch a short ad to unlock this clue.</p>' : ''}
+      <div class="dlg-actions"><button class="btn primary" data-act="clueyes">${clueGated(n) ? 'Watch ad, get clue' : 'Show clue'}</button><button class="btn" data-act="close">Not yet</button></div>`;
+    openDlg();
+  }
+  async function takeClue() {
+    const c = S.cur;
+    if (!c || S.busy || c.restoring || c.rec.done || c.kind === 'ranked') return;
+    const n = c.rec.clues.length + 1;
+    if (n > CLUE_MAX) return;
+    S.busy = true;
+    try {
+      if (clueGated(n)) {
+        const r = await Ads.rewarded('clue-' + n);
+        if (r !== 'viewed') { closeDlg(); toast(r === 'dismissed' ? 'Watch the whole ad to unlock the clue.' : 'No ad is available right now. Try again in a moment.'); return; }
+      }
+      const text = await fetchClue(c.id, n);
+      c.rec.clues.push(text); save(); closeDlg();
+      if (S.cur === c) { drawCase(); pulse('.clues'); }
+    } catch (e) { closeDlg(); toast(e.status === 409 ? 'This case is already closed.' : e.message); }
+    finally { S.busy = false; }
+  }
+  async function restoreClues(c, upTo) { // a signed-in player opens a daily case where the server already counted clues
+    c.restoring = true;
+    try {
+      for (let n = c.rec.clues.length + 1; n <= Math.min(upTo, CLUE_MAX); n++) c.rec.clues.push(await fetchClue(c.id, n));
+      save();
+    } catch (e) { /* they come back the next time the case opens */ }
+    c.restoring = false;
+    if (S.cur === c) drawCase();
+  }
+
   // ---- results & sharing -----------------------------------------------------------------------------------
   function shareText() {
     const c = S.cur, rec = c.rec, d = c.data;
     const head = c.kind === 'daily' ? `Nine Suspects #${c.number}` : c.kind === 'ranked' ? 'Nine Suspects ranked' : 'Nine Suspects practice';
     const row = (c.kind === 'ranked' ? '' : '\ud83d\udfe5'.repeat(Math.max(0, rec.tries - (rec.correct ? 1 : 0)))) + (rec.correct ? '\ud83d\udfe9' : '\u2b1b');
     const lines = [`${head} \u00b7 ${d.title}`, `Rated ${d.rating} (${d.tier}) \u00b7 ${d.liars ? d.liars + ' of ' + d.witnesses.length + ' witnesses lying' : 'no liars'}`,
-      `${row} ${rec.correct ? (c.kind === 'ranked' ? 'Solved' : 'Solved on try ' + rec.tries) : 'Got away'}${rec.mmr ? ` \u00b7 ${rec.mmr.delta >= 0 ? '+' : ''}${rec.mmr.delta} rating` : ''}`, location.origin];
+      `${row} ${rec.correct ? (c.kind === 'ranked' ? 'Solved' : 'Solved on try ' + rec.tries) : 'Got away'}${rec.clues && rec.clues.length ? ' \u00b7 ' + rec.clues.length + ' clue' + (rec.clues.length === 1 ? '' : 's') : ''}${c.kind === 'daily' && rec.correct && local.stats.streak > 1 ? ' \u00b7 ' + local.stats.streak + ' day streak' : ''}${rec.mmr ? ` \u00b7 ${rec.mmr.delta >= 0 ? '+' : ''}${rec.mmr.delta} rating` : ''}`, location.origin];
     return lines.join('\n');
   }
   function showResults() {
@@ -324,6 +377,7 @@
       <p>${liars.length ? `Lying: <b>${esc(liars.join(', '))}</b>. Everyone else told the truth.` : 'Everyone told the truth.'}</p>
       ${m ? `<div class="mmr-line"><span class="mmr-new">${m.after}</span><span class="mmr-d ${m.delta >= 0 ? 'up' : 'down'}">${m.delta >= 0 ? '+' : ''}${m.delta}</span><span class="muted">${esc(m.title)}${S.me && S.me.rank ? ` \u00b7 rank ${S.me.rank}` : ''}</span></div>`
         : c.kind === 'daily' && !S.me && S.ladder ? '<p class="muted">Sign in before your next daily case to have it rated.</p>' : ''}
+      ${m && rec.correct && rec.clues && rec.clues.length ? '<p class="muted">You used a clue, so this solve was scored as a second-try solve.</p>' : ''}
       <pre class="share" id="shareText">${esc(shareText())}</pre>
       <div class="dlg-actions"><button class="btn primary" data-act="share">Share result</button>${next}<button class="btn" data-act="home">Menu</button></div>`;
     openDlg();
@@ -354,6 +408,7 @@
         <li>Statements can describe looks, where someone stands, who it was not, or even other witnesses. Use <b>Trust</b> and <b>Doubt</b> to keep track of who you believe, and <b>Cross off</b> to rule suspects out. The game never checks your notes. The thinking is yours.</li>
         <li>Each case has exactly one story that fits every statement, so there is always one culprit.</li>
         <li>Tap a name inside a statement to find that person.</li>
+        <li>Stuck? <b>Clue</b> gives you one true fact about the case, up to three per case. Ranked cases have no clues. On a rated daily case, a solve with a clue counts as a second-try solve.</li>
       </ul>
       <h3>Reading the photograph</h3>
       <ul class="help-list">
@@ -447,6 +502,8 @@
     else if (a === 'accuse') confirmAccuse();
     else if (a === 'doaccuse') doAccuse();
     else if (a === 'giveup') giveUp();
+    else if (a === 'clue') askClue();
+    else if (a === 'clueyes') takeClue();
     else if (a === 'dogiveup') doGiveUp();
     else if (a === 'results') showResults();
     else if (a === 'share') share();
@@ -470,7 +527,8 @@
 
   // ---- start -----------------------------------------------------------------------------------------------
   if (!LS.get('ns:v2:seen', false)) { LS.set('ns:v2:seen', true); setTimeout(openHelp, 400); }
-  refreshMe().then(() => { if (route.name === 'home') drawHome(); });
-  onRoute();
+  // The ranked page needs to know who you are, so wait for the account check before drawing it.
+  if (parseHash().name === 'ranked') refreshMe().then(onRoute);
+  else { refreshMe().then(() => { if (route.name === 'home') drawHome(); }); onRoute(); }
   window.__NS = { S, local, api, go };
 })();

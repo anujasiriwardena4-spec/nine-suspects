@@ -185,6 +185,13 @@ button, input { font: inherit; color: inherit; }
   .stage .lineup-col { position: sticky; top: 12px; }
 }
 
+/* clues: a typed note clipped to the case file */
+.clues { max-width: 78ch; padding: 12px 16px; background: var(--paper); border: 2px solid var(--edge); box-shadow: 5px 5px 0 var(--accent); }
+.clues h3 { margin: 0 0 6px; font: 800 1.35rem/1 var(--font-display); text-transform: uppercase; letter-spacing: .02em; }
+.clues ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.clues li { font-family: var(--font-type); line-height: 1.45; }
+.clues li b { font-family: var(--font-body); text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: 3px; text-underline-offset: 3px; margin-right: 6px; }
+.streak { display: inline-block; margin-left: 8px; padding: 1px 8px; background: var(--accent); color: var(--accent-ink); border: 2px solid var(--accent-ink); font-weight: 700; font-size: .9rem; }
 .panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .panel-head h3 { margin: 0; font: 800 1.5rem/1 var(--font-display); text-transform: uppercase; letter-spacing: .02em; }
 .count { color: var(--muted); font-weight: 700; font-size: .9rem; font-variant-numeric: tabular-nums; white-space: nowrap; }

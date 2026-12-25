@@ -27,7 +27,7 @@ async function get(req, res) {
     if (user) {
       const st = parseJson(await store.cmd('GET', `dly:${Users.lower(user)}:${found.n}`));
       if (st) {
-        out.state = { tries: st.tries, done: st.done, correct: st.correct, picks: st.picks };
+        out.state = { tries: st.tries, done: st.done, correct: st.correct, picks: st.picks, clues: st.clues || 0 };
         if (st.done) out.state.reveal = Cases.reveal(found);
       }
     }
@@ -61,7 +61,12 @@ async function post(req, res) {
     tries = st.tries; done = st.done;
     if (done) {
       const first = await store.cmd('SET', `dlyfin:${Users.lower(user)}:${found.n}`, '1', 'NX', 'EX', 8 * 86400);
-      if (first === 'OK') mmr = await Users.settle(user, found.case.rating, Rules.scoreFor(st.correct, st.tries));
+      if (first === 'OK') {
+        // Using any clue caps a solve at a second-try score, so clues help you win but never beat a clean solve.
+        let score = Rules.scoreFor(st.correct, st.tries);
+        if (st.correct && (st.clues || 0) > 0) score = Math.min(score, 0.5);
+        mmr = await Users.settle(user, found.case.rating, score);
+      }
     }
   } else {
     tries = intIn(b.tries, 0, max - 1, 0) + 1;

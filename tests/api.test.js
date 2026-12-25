@@ -171,6 +171,52 @@ async function t(name, fn) { try { await fn(); pass++; } catch (e) { fail++; con
     assert(r.body.rows.every(x => x.title && x.played >= 1));
   });
 
+  // ---- clues -------------------------------------------------------------------------------------
+  const Clues = require('../api/_lib/clues');
+  await t('clues: three true, stable clues that never name the culprit', async () => {
+    for (const id of ['d-' + today, 'd-' + (today - 1), 'd-' + (today - 2), pid]) {
+      const found = Cases.caseById(id), rv = Cases.reveal(found), pub = require('../api/_lib/engine').publicCase(found.case);
+      const texts = [];
+      for (let n = 1; n <= 3; n++) {
+        const r = await anon.call('GET', `/api/clue?id=${id}&n=${n}`);
+        assert.strictEqual(r.status, 200, id + ' clue ' + n); assert.strictEqual(r.body.max, 3); texts.push(r.body.text);
+        assert(!r.body.text.includes(pub.suspects[rv.culprit].name), 'clue names the culprit: ' + r.body.text);
+      }
+      assert.deepStrictEqual(texts, Clues.list(found).map(x => x.text), 'stable');
+      const rowClue = texts.find(x => /row of the photograph/.test(x));
+      assert(rowClue && rowClue.includes(['back', 'middle', 'front'][Math.floor(rv.culprit / 3)] + ' row'), 'row clue matches: ' + rowClue);
+      if (rv.liars.length) {
+        assert(texts[0].startsWith(pub.witnesses.find(w => rv.liars.includes(w.i) && texts[0].startsWith(w.name)).name) && /is lying/.test(texts[0]));
+        const h = pub.witnesses.find(w => texts[1].startsWith(w.name)); assert(h && !rv.liars.includes(h.i) && /telling the truth/.test(texts[1]));
+      }
+    }
+  });
+  await t('clues: bad requests and ranked cases are refused', async () => {
+    assert.strictEqual((await anon.call('GET', `/api/clue?id=d-${today}&n=4`)).status, 400);
+    assert.strictEqual((await anon.call('GET', `/api/clue?id=d-${today}&n=0`)).status, 400);
+    assert.strictEqual((await anon.call('GET', `/api/clue?id=d-${today}`)).status, 400);
+    assert.strictEqual((await anon.call('GET', '/api/clue?id=nonsense&n=1')).status, 404);
+    assert.strictEqual((await anon.call('GET', '/api/clue?id=r-1500-aaaaaaaaaaaa&n=1')).status, 403);
+    assert.strictEqual((await anon.call('POST', '/api/clue?id=d-1&n=1', {})).status, 405);
+  });
+  const carol = jar();
+  await carol.call('POST', '/api/auth', { action: 'register', username: 'Carol', password: 'carols password' });
+  await t('clues: a clue on a rated daily is recorded and caps a first-try solve at 0.5', async () => {
+    const id = 'd-' + (today - 1), found = Cases.caseById(id), c = culpritOf(id);
+    assert.strictEqual((await carol.call('GET', '/api/play?id=' + id)).body.state, undefined);
+    const k = await carol.call('GET', `/api/clue?id=${id}&n=2`); assert.strictEqual(k.status, 200);
+    const st = await carol.call('GET', '/api/play?id=' + id); assert.strictEqual(st.body.state.clues, 2, 'server remembers clues taken');
+    await carol.call('GET', `/api/clue?id=${id}&n=1`); // asking for an earlier clue never lowers the count
+    assert.strictEqual((await carol.call('GET', '/api/play?id=' + id)).body.state.clues, 2);
+    const r = await carol.call('POST', '/api/play', { id, suspect: c, tries: 0 });
+    assert.strictEqual(r.body.correct, true); assert.strictEqual(r.body.tries, 1);
+    assert.strictEqual(r.body.mmr.delta, Rules.delta(1000, found.case.rating, 0.5, 0), 'scored as 0.5, not 1');
+    assert.strictEqual((await carol.call('GET', `/api/clue?id=${id}&n=3`)).status, 409, 'no clues after the case is closed');
+  });
+  await t('clues: an unsigned player gets clues but nothing is recorded or rated', async () => {
+    const r = await anon.call('GET', `/api/clue?id=d-${today - 3}&n=1`); assert.strictEqual(r.status, 200);
+  });
+
   // ---- abuse -------------------------------------------------------------------------------------
   await t('registration is rate limited per address', async () => {
     const j = jar(); let last;

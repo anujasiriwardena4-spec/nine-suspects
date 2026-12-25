@@ -87,6 +87,18 @@ const ok = (c, m) => { if (c) pass++; else { bad++; console.log('FAIL:', m); } }
   const ref = page.locator('.stmt .ref:not(.wref)').first();
   if (await ref.count()) { await ref.click(); ok(await page.locator('.slot.is-selected').count() === 1, 'tapping a name in a statement selects that suspect'); }
 
+  // clues (rated daily: confirm first)
+  ok(/Clue 1 of 3/.test(await page.locator('[data-act="clue"]').innerText()), 'clue button offered');
+  await page.locator('[data-act="clue"]').click();
+  await page.waitForSelector('#dlg[open] [data-act="clueyes"]');
+  ok(/second-try/.test(await page.locator('#dlg').innerText()), 'rated daily warns that a clue caps the solve');
+  await page.locator('[data-act="clueyes"]').click();
+  await page.waitForSelector('.clues li');
+  ok(await page.locator('.clues li').count() === 1 && /Clue 2 of 3/.test(await page.locator('[data-act="clue"]').innerText()), 'first clue shown and the button advances');
+  ok(/lying|row of the photograph|coat/.test(await page.locator('.clues li').first().innerText()), 'clue text is a real clue');
+  await page.locator('.clues').scrollIntoViewIfNeeded(); await page.waitForTimeout(400);
+  await shot('05b-clue');
+
   // keyboard
   await page.keyboard.press('3');
   ok(await page.locator('.slot[data-slot="2"].is-selected').count() === 1, 'key 3 selects suspect 3');
@@ -126,6 +138,9 @@ const ok = (c, m) => { if (c) pass++; else { bad++; console.log('FAIL:', m); } }
   await page.locator('.tier').nth(0).click();
   await page.waitForSelector('.case .slot');
   ok(/Practice/.test(await page.locator('.case .kicker').innerText()), 'practice case opens');
+  await page.locator('[data-act="clue"]').click();
+  await page.waitForSelector('.clues li');
+  ok(await page.locator('#dlg[open]').count() === 0 && await page.locator('.clues li').count() === 1, 'practice clue is shown straight away');
 
   // ---- ranked ----
   await page.locator('[data-act="home"]').first().click();
@@ -134,6 +149,7 @@ const ok = (c, m) => { if (c) pass++; else { bad++; console.log('FAIL:', m); } }
   await page.waitForSelector('.case .slot');
   ok(/Ranked/.test(await page.locator('.case .kicker').innerText()), 'ranked case opens');
   ok(await page.locator('[data-act="giveup"]').count() === 1, 'ranked case has a give-up button');
+  ok(await page.locator('[data-act="clue"]').count() === 0, 'ranked has no clue button');
   await page.locator('.pick[data-i="4"]').click();
   await page.locator('#btnAccuse').click();
   await page.locator('[data-act="doaccuse"]').click();
