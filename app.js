@@ -20,6 +20,7 @@
     if (ids.length > 80) ids.slice(0, ids.length - 80).forEach(k => delete local.cases[k]);
     LS.set('ns:v2:cases', local.cases); LS.set('ns:v2:stats', local.stats);
   }
+  const buzz = p => { try { if (navigator.vibrate && !matchMedia('(prefers-reduced-motion: reduce)').matches) navigator.vibrate(p); } catch (e) { /* not supported */ } };
   const blankRec = () => ({ out: [], marks: {}, picks: [], wrong: [], tries: 0, done: false, correct: false, reveal: null, mmr: null, clues: [] });
 
   // ---- server ----------------------------------------------------------------------------------------------
@@ -57,6 +58,7 @@
   const initials = n => n.split(' ').map(p => p[0]).join('').slice(0, 2);
   const AVATARS = ['#2f6db5', '#2f8a5b', '#7a4fa3', '#c0392b', '#b8860b', '#2a8c8c', '#a2509a', '#6b7280'];
   function kicker(cur) {
+    if (cur.kind === 'tutorial') return 'Practice \u00b7 your first case';
     if (cur.kind === 'daily') return `Case #${cur.number} \u00b7 Daily`;
     if (cur.kind === 'ranked') return 'Ranked \u00b7 one accusation';
     const t = TIERS[Number((cur.id.match(/^p-(\d)/) || [0, 2])[1]) - 1];
@@ -76,6 +78,7 @@
   function parseHash() {
     const h = location.hash.replace(/^#\/?/, '');
     if (h === 'ranked') return { name: 'ranked' };
+    if (h === 'learn') return { name: 'learn' };
     const m = h.match(/^c\/([a-z0-9-]+)$/);
     return m ? { name: 'case', id: m[1] } : { name: 'home' };
   }
@@ -85,6 +88,7 @@
     Object.assign(route, { name: r.name, id: r.id });
     window.scrollTo(0, 0);
     if (r.name === 'home') { S.cur = null; drawHome(); return; }
+    if (r.name === 'learn') { startTutorial(); return; }
     view.innerHTML = '<p class="loading" role="status">Opening the case file\u2026</p>';
     try {
       if (r.name === 'ranked') {
@@ -137,6 +141,7 @@
     view.innerHTML = `
       <section class="home">
         <p class="lede">Nine suspects stand in a photograph. Witnesses tell you what they saw, but some of them are lying. Work out who did it.</p>
+        ${!LS.get('ns:v2:learned', false) && !Object.keys(local.cases).length ? `<article class="card learn"><h2>New here?</h2><p>Solve a one-minute practice case that shows you how it works.</p><button class="btn primary big" data-act="learn">Start the tutorial</button></article>` : ''}
         <article class="card daily">
           <p class="kicker">Today \u00b7 Case #${n}</p>
           <h2>The daily case</h2>
@@ -157,7 +162,36 @@
   }
 
   // ---- the case file ---------------------------------------------------------------------------------------
+  // ---- the first-time tutorial: one fixed, all-truthful case with coach notes, answered locally ---------------------
+  function startTutorial() {
+    const T = window.NS_TUTORIAL;
+    if (!T) { go('#/'); return; }
+    const rec = blankRec(); local.cases.tutorial = rec;
+    hit('start', { kind: 'tutorial' });
+    S.cur = { id: 'tutorial', kind: 'tutorial', number: null, max: 99, data: T.case, rec, selected: null, doubtCap: 0, coachStarted: false };
+    drawCase();
+  }
+  function coachStep(c) {
+    const rec = c.rec, T = window.NS_TUTORIAL, left = 9 - rec.out.length;
+    if (!c.coachStarted) return { text: 'Welcome, detective. One of these nine people took the chronometer. In this first case every witness tells the truth.', btn: 'Start' };
+    if (!Object.keys(rec.marks).length) return { text: 'Read a statement. If you believe it, tap Trust. If you think it is false, tap Doubt. These marks are just your notes.' };
+    if (!rec.out.length) return { text: 'Now use one. "Wasn\u2019t wearing glasses" rules out anyone with glasses. Tap a suspect with glasses, then Cross off.' };
+    if (rec.out.includes(T.reveal.culprit)) return { text: 'Careful, you have crossed off the culprit. Select them and tap Put back, then read the statements again.', warn: true };
+    if (left > 1) return { text: `${left} suspects are still standing. "Front row" and "left side" cut it down fast. Keep crossing people off.` };
+    return { text: 'One suspect is left. Select them and press Accuse.' };
+  }
+  function coachHtml(c) {
+    if (c.kind !== 'tutorial' || c.rec.done) return '';
+    const st = coachStep(c);
+    return `<aside class="coach ${st.warn ? 'warn' : ''}" role="status"><p>${esc(st.text)}</p>${st.btn ? `<button class="btn primary" type="button" data-act="coachgo">${esc(st.btn)}</button>` : ''}</aside>`;
+  }
+  function tutorialResult(i) {
+    const T = window.NS_TUTORIAL, c = S.cur, right = i === T.reveal.culprit;
+    return right ? { correct: true, final: true, tries: c.rec.tries + 1, reveal: T.reveal } : { correct: false, final: false, tries: c.rec.tries + 1 };
+  }
+
   function startCase(d) {
+    hit('start', { kind: d.kind });
     const rec = local.cases[d.id] || (local.cases[d.id] = blankRec());
     if (d.state) { // signed in: the server's count of tries wins
       rec.tries = d.state.tries; rec.picks = d.state.picks || rec.picks; rec.done = d.state.done; rec.correct = d.state.correct;
@@ -190,7 +224,7 @@
     const doubts = Object.keys(rec.marks).filter(w => rec.marks[w] === 'd').length;
     const slots = d.suspects.map(s => {
       const out = rec.out.includes(s.i), wrong = rec.wrong.includes(s.i), guilty = done && rv && rv.culprit === s.i, sel = c.selected === s.i;
-      const cls = ['slot', out && 'is-out', wrong && 'is-wrong', guilty && 'is-culprit', sel && 'is-selected'].filter(Boolean).join(' ');
+      const cls = ['slot', out && 'is-out', out && c.justOut === s.i && 'just-out', wrong && 'is-wrong', guilty && 'is-culprit', sel && 'is-selected'].filter(Boolean).join(' ');
       return `<div class="${cls}" data-slot="${s.i}">
         <button class="pick" type="button" data-act="pick" data-i="${s.i}" aria-pressed="${sel}" aria-label="Suspect ${s.i + 1}, ${esc(s.name)}, ${esc(s.role)}. ${esc(traits(s).join(', '))}.${out ? ' Crossed off.' : ''}${wrong ? ' Cleared by a wrong accusation.' : ''}">${Figures.suspect(s)}<span class="plate">${s.i + 1}</span>${guilty ? '<span class="stamp guilty">Guilty</span>' : wrong ? '<span class="stamp alibi">Innocent</span>' : ''}</button>
         <span class="nm">${esc(s.short)}</span></div>`;
@@ -212,12 +246,12 @@
     const left = c.max - rec.tries;
     const nextN = rec.clues.length + 1;
     const cluePanel = rec.clues.length ? `<aside class="clues" aria-label="Clues you have taken"><h3>Clues</h3><ol>${rec.clues.map((t, i) => `<li><b>Clue ${i + 1}</b> ${linkify(t, d)}</li>`).join('')}</ol></aside>` : '';
-    const clueBtn = c.kind === 'ranked' || nextN > CLUE_MAX ? '' : `<button class="btn" type="button" data-act="clue">Clue ${nextN} of ${CLUE_MAX}${clueGated(nextN) ? ' (watch ad)' : ''}</button>`;
+    const clueBtn = c.kind === 'ranked' || c.kind === 'tutorial' || nextN > CLUE_MAX ? '' : `<button class="btn" type="button" data-act="clue">Clue ${nextN} of ${CLUE_MAX}${clueGated(nextN) ? ' (watch ad)' : ''}</button>`;
     let bar;
     if (done) {
       bar = `<p class="bar-msg">${rec.correct ? 'Case closed.' : 'The ' + esc(d.word) + ' got away.'}</p><div class="bar-btns"><button class="btn primary" data-act="results">See results</button></div>`;
     } else {
-      bar = `<p class="bar-msg" id="feedback">${rec.tries ? `Not ${esc(d.suspects[rec.picks[rec.picks.length - 1]].short)}. ` : ''}${c.kind === 'ranked' ? 'You get one accusation. Make it count.' : left === 1 ? 'One accusation left.' : `${left} accusations.`}</p>
+      bar = `<p class="bar-msg" id="feedback">${rec.tries ? `Not ${esc(d.suspects[rec.picks[rec.picks.length - 1]].short)}. ` : ''}${c.kind === 'tutorial' ? 'Wrong guesses cost nothing here.' : c.kind === 'ranked' ? 'You get one accusation. Make it count.' : left === 1 ? 'One accusation left.' : `${left} accusations.`}</p>
         <div class="bar-btns">${c.kind === 'ranked' ? '<button class="btn quiet" data-act="giveup">Give up</button>' : clueBtn}<button class="btn primary big" id="btnAccuse" data-act="accuse" ${sel && !rec.out.includes(sel.i) ? '' : 'disabled'}>${sel ? (rec.out.includes(sel.i) ? esc(sel.short) + ' is crossed off' : 'Accuse ' + esc(sel.short)) : 'Select a suspect to accuse'}</button></div>`;
     }
     view.innerHTML = `
@@ -225,6 +259,7 @@
         <div class="case-top"><button class="btn quiet back" data-act="home">\u2190 Menu</button><span class="chip" title="Estimated difficulty of this case"><b>${d.rating}</b> ${esc(d.tier)}</span></div>
         <p class="kicker">${esc(kicker(c))}</p>
         <h2 class="case-title">${esc(d.title)}</h2>
+        ${coachHtml(c)}
         <article class="brief"><p>${esc(d.intro)}</p><p>${esc(d.photo)}</p>
           <p class="rule"><strong>${esc(d.rule)}</strong> Honest witnesses say true things. Liars say false things.</p></article>
         ${cluePanel}
@@ -250,15 +285,15 @@
     el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
   }
   function pick(i) { const c = S.cur; c.selected = c.selected === i ? null : i; drawCase(); const b = $(`.pick[data-i="${i}"]`); if (b) b.focus({ preventScroll: true }); }
-  function mark(w, m) { const r = S.cur.rec; r.marks[w] = r.marks[w] === m ? '' : m; if (!r.marks[w]) delete r.marks[w]; save(); drawCase(); const b = $(`[data-act="mark"][data-w="${w}"][data-m="${m}"]`); if (b) b.focus({ preventScroll: true }); }
-  function cross(i) { const r = S.cur.rec; const k = r.out.indexOf(i); if (k >= 0) r.out.splice(k, 1); else r.out.push(i); save(); drawCase(); }
+  function mark(w, m) { const r = S.cur.rec; buzz(6); r.marks[w] = r.marks[w] === m ? '' : m; if (!r.marks[w]) delete r.marks[w]; save(); drawCase(); const b = $(`[data-act="mark"][data-w="${w}"][data-m="${m}"]`); if (b) b.focus({ preventScroll: true }); }
+  function cross(i) { const c = S.cur, r = c.rec; const k = r.out.indexOf(i); if (k >= 0) r.out.splice(k, 1); else { r.out.push(i); c.justOut = i; buzz(8); } save(); drawCase(); c.justOut = null; }
 
   function confirmAccuse() {
     const c = S.cur, s = c.data.suspects[c.selected];
     const left = c.max - c.rec.tries;
     dlgBody.innerHTML = `<h2>Accuse ${esc(s.name)}?</h2>
       <p>${esc(s.role.charAt(0).toUpperCase() + s.role.slice(1))}, suspect ${s.i + 1}.</p>
-      <p>${c.kind === 'ranked' ? 'This is your only accusation. A wrong one costs rating.' : left > 1 ? `You will have ${left - 1} accusation left if you are wrong.` : 'This is your last accusation.'}</p>
+      <p>${c.kind === 'tutorial' ? 'Wrong guesses cost nothing in the tutorial.' : c.kind === 'ranked' ? 'This is your only accusation. A wrong one costs rating.' : left > 1 ? `You will have ${left - 1} accusation left if you are wrong.` : 'This is your last accusation.'}</p>
       <div class="dlg-actions"><button class="btn primary" data-act="doaccuse">Accuse ${esc(s.short)}</button><button class="btn" data-act="close">Keep thinking</button></div>`;
     openDlg();
   }
@@ -268,7 +303,7 @@
     S.busy = true;
     const i = c.selected;
     try {
-      const r = c.kind === 'ranked' ? await api('/api/ranked', { suspect: i }) : await api('/api/play', { id: c.id, suspect: i, tries: c.rec.tries });
+      const r = c.kind === 'tutorial' ? tutorialResult(i) : c.kind === 'ranked' ? await api('/api/ranked', { suspect: i }) : await api('/api/play', { id: c.id, suspect: i, tries: c.rec.tries });
       closeDlg(); applyResult(r, i);
     } catch (e) {
       closeDlg();
@@ -291,6 +326,8 @@
     rec.tries = r.tries !== undefined ? r.tries : rec.tries + 1;
     if (!r.correct && i !== null) { if (!rec.wrong.includes(i)) rec.wrong.push(i); rec.out = rec.out.filter(x => x !== i); }
     if (r.final) {
+      buzz(r.correct ? [18, 40, 28] : 70); hit('done', { kind: c.kind });
+      if (c.kind === 'tutorial') LS.set('ns:v2:learned', true);
       rec.done = true; rec.correct = !!r.correct; rec.reveal = r.reveal; rec.mmr = r.mmr || null;
       if (r.ladder && S.me) S.me = Object.assign({ username: S.me.username }, r.ladder);
       if (r.mmr && S.me) { S.me.mmr = r.mmr.after; S.me.title = r.mmr.title; }
@@ -364,10 +401,22 @@
       `${row} ${rec.correct ? (c.kind === 'ranked' ? 'Solved' : 'Solved on try ' + rec.tries) : 'Got away'}${rec.clues && rec.clues.length ? ' \u00b7 ' + rec.clues.length + ' clue' + (rec.clues.length === 1 ? '' : 's') : ''}${c.kind === 'daily' && rec.correct && local.stats.streak > 1 ? ' \u00b7 ' + local.stats.streak + ' day streak' : ''}${rec.mmr ? ` \u00b7 ${rec.mmr.delta >= 0 ? '+' : ''}${rec.mmr.delta} rating` : ''}`, location.origin];
     return lines.join('\n');
   }
+  const walkHtml = (d, rv) => !rv.steps ? '' : `<details class="walk"><summary>How it was solved</summary>
+      <p class="muted">Fix who lies, then each statement keeps the suspects it describes (honest) or removes them (liar).</p>
+      <ol>${rv.steps.map(st => { const w = d.witnesses[st.w]; return `<li><b>${esc(w.short)}</b> <span class="v ${st.honest ? 'good' : 'bad'}">${st.honest ? 'honest' : 'lied'}</span><q>${esc(w.text)}</q>
+        <span class="mini" role="img" aria-label="${st.left.length} suspects left">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(i => `<i class="${st.left.includes(i) ? 'on' : ''}"></i>`).join('')}</span><span class="muted left">${st.left.length} left</span></li>`; }).join('')}</ol></details>`;
   function showResults() {
     const c = S.cur, rec = c.rec, d = c.data, rv = rec.reveal;
     if (!rv) return;
     const cul = d.suspects[rv.culprit], liars = rv.liars.map(w => d.witnesses[w].short);
+    if (c.kind === 'tutorial') {
+      dlgBody.innerHTML = `<h2>Case closed</h2>
+        <p class="culprit-line"><b>${esc(cul.name)}</b>, ${esc(cul.role)}, was the ${esc(d.word)}.</p>
+        ${walkHtml(d, rv)}
+        <p>Real cases are harder: some witnesses <b>lie</b>, and the rule line tells you how many. That is what the Doubt button is for.</p>
+        <div class="dlg-actions"><button class="btn primary" data-act="open" data-id="d-${today()}">Play today\u2019s case</button><button class="btn" data-act="practice" data-tier="1">Another practice case</button></div>`;
+      openDlg(); return;
+    }
     const m = rec.mmr;
     const next = c.kind === 'ranked' ? '<button class="btn primary" data-act="ranked">Next ranked case</button>'
       : c.kind === 'practice' ? `<button class="btn primary" data-act="practice" data-tier="${(c.id.match(/^p-(\d)/) || [0, 2])[1]}">Another practice case</button>` : '';
@@ -375,12 +424,56 @@
       <h2>${rec.correct ? 'Case closed' : `The ${esc(d.word)} got away`}</h2>
       <p class="culprit-line"><b>${esc(cul.name)}</b>, ${esc(cul.role)}, was the ${esc(d.word)}. Suspect ${cul.i + 1}: ${esc(traits(cul).join(', '))}.</p>
       <p>${liars.length ? `Lying: <b>${esc(liars.join(', '))}</b>. Everyone else told the truth.` : 'Everyone told the truth.'}</p>
+      ${walkHtml(d, rv)}
       ${m ? `<div class="mmr-line"><span class="mmr-new">${m.after}</span><span class="mmr-d ${m.delta >= 0 ? 'up' : 'down'}">${m.delta >= 0 ? '+' : ''}${m.delta}</span><span class="muted">${esc(m.title)}${S.me && S.me.rank ? ` \u00b7 rank ${S.me.rank}` : ''}</span></div>`
         : c.kind === 'daily' && !S.me && S.ladder ? '<p class="muted">Sign in before your next daily case to have it rated.</p>' : ''}
       ${m && rec.correct && rec.clues && rec.clues.length ? '<p class="muted">You used a clue, so this solve was scored as a second-try solve.</p>' : ''}
       <pre class="share" id="shareText">${esc(shareText())}</pre>
-      <div class="dlg-actions"><button class="btn primary" data-act="share">Share result</button>${next}<button class="btn" data-act="home">Menu</button></div>`;
+      <div class="dlg-actions"><button class="btn primary" data-act="share">Share result</button><button class="btn" data-act="shareimg">Share image</button>${next}<button class="btn" data-act="home">Menu</button></div>`;
     openDlg();
+  }
+  async function shareImage() {
+    const c = S.cur;
+    if (!c || !c.rec.done || c.kind === 'tutorial') return;
+    const rec = c.rec, d = c.data;
+    try { await Promise.all([document.fonts.load('800 120px "Big Shoulders Display"'), document.fonts.load('700 40px Archivo'), document.fonts.load('400 40px "Courier Prime"')]); } catch (e) { /* fall back to system fonts */ }
+    const W = 1080, H = 1920, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const g = cv.getContext('2d');
+    const F = (w, px, fam) => `${w} ${px}px ${fam}, sans-serif`, DISP = '"Big Shoulders Display", Impact', BODY = 'Archivo, system-ui', TYPE = '"Courier Prime", "Courier New"';
+    g.fillStyle = '#101715'; g.fillRect(0, 0, W, H);
+    g.fillStyle = '#f0c000'; g.fillRect(0, 0, W, 18);
+    g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+    g.fillStyle = '#f0c000'; g.font = F(800, 120, DISP); g.fillText('NINE SUSPECTS', W / 2, 250);
+    g.fillStyle = '#9db1a6'; g.font = F(700, 38, BODY);
+    g.fillText(c.kind === 'daily' ? `CASE #${c.number}` : c.kind === 'ranked' ? 'RANKED CASE' : 'PRACTICE CASE', W / 2, 320);
+    g.fillStyle = '#ffffff'; g.font = F(800, 110, DISP);
+    const wrap = (t, mw) => { const out = []; let line = ''; for (const w of t.split(' ')) { const tr = line ? line + ' ' + w : w; if (g.measureText(tr).width > mw && line) { out.push(line); line = w; } else line = tr; } out.push(line); return out; };
+    wrap(d.title.toUpperCase(), 900).slice(0, 3).forEach((ln, i) => g.fillText(ln, W / 2, 470 + i * 112));
+    // nine plates, all alike, so nothing about the answer leaks
+    for (let i = 0; i < 9; i++) { const x = 270 + (i % 3) * 190, y = 780 + Math.floor(i / 3) * 190; g.fillStyle = '#fbfbf4'; g.fillRect(x, y, 150, 150); g.fillStyle = '#111'; g.font = F(800, 110, DISP); g.fillText(String(i + 1), x + 75, y + 112); }
+    const ok = rec.correct, col = ok ? '#3fbf7f' : '#e2493e';
+    g.save(); g.translate(W / 2, 1230); g.rotate(-0.1); g.strokeStyle = col; g.fillStyle = col; g.lineWidth = 14;
+    g.font = F(800, 170, DISP); const label = ok ? 'CASE CLOSED' : 'GOT AWAY'; const tw = g.measureText(label).width;
+    g.strokeRect(-tw / 2 - 40, -150, tw + 80, 210); g.fillText(label, 0, 0); g.restore();
+    g.fillStyle = '#ffffff'; g.font = F(700, 60, BODY);
+    const bits = [ok ? (c.kind === 'ranked' ? 'Solved' : `Solved on try ${rec.tries}`) : 'The culprit got away'];
+    if (rec.clues && rec.clues.length) bits.push(`${rec.clues.length} clue${rec.clues.length === 1 ? '' : 's'}`);
+    g.fillText(bits.join('  \u00b7  '), W / 2, 1420);
+    g.fillStyle = '#9db1a6'; g.font = F(700, 46, BODY);
+    g.fillText(`${d.liars ? d.liars + ' of ' + d.witnesses.length + ' witnesses lying' : 'No liars'}  \u00b7  rated ${d.rating}`, W / 2, 1495);
+    const streak = local.stats.streak;
+    if (c.kind === 'daily' && ok && streak > 1) { g.fillStyle = '#f0c000'; g.font = F(800, 80, DISP); g.fillText(`${streak} DAY STREAK`, W / 2, 1600); }
+    if (rec.mmr) { g.fillStyle = rec.mmr.delta >= 0 ? '#3fbf7f' : '#e2493e'; g.font = F(800, 80, DISP); g.fillText(`${rec.mmr.delta >= 0 ? '+' : ''}${rec.mmr.delta} RATING  \u00b7  ${rec.mmr.after}`, W / 2, 1690); }
+    g.fillStyle = '#f0c000'; g.font = F(700, 52, BODY); g.fillText('Can you solve it?', W / 2, 1790);
+    g.fillStyle = '#ffffff'; g.font = F(400, 44, TYPE); g.fillText(location.host, W / 2, 1855);
+    const blob = await new Promise(r => cv.toBlob(r, 'image/png'));
+    if (!blob) { toast('Could not make the image.'); return; }
+    try {
+      const file = new File([blob], 'nine-suspects.png', { type: 'image/png' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], text: shareText() }); return; }
+    } catch (e) { if (e && e.name === 'AbortError') return; }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'nine-suspects.png';
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); toast('Image saved.');
   }
   async function share() {
     const txt = shareText();
@@ -402,6 +495,7 @@
 
   function openHelp() {
     dlgBody.innerHTML = `<h2>How to play</h2>
+      <p><button class="btn primary" data-act="learn">Play the 1-minute tutorial</button></p>
       <ul class="help-list">
         <li>One of the nine people in the photograph did it. Every witness gives one statement about the culprit.</li>
         <li>The case file tells you <b>how many witnesses lie</b>. Honest witnesses are always right. Liars are always wrong.</li>
@@ -507,6 +601,9 @@
     else if (a === 'dogiveup') doGiveUp();
     else if (a === 'results') showResults();
     else if (a === 'share') share();
+    else if (a === 'shareimg') shareImage();
+    else if (a === 'learn') { closeDlg(); go('#/learn'); }
+    else if (a === 'coachgo') { S.cur.coachStarted = true; drawCase(); }
     else if (a === 'close') closeDlg();
     else if (a === 'auth') openAuth('login');
     else if (a === 'authmode') openAuth(t.dataset.mode);
@@ -526,6 +623,15 @@
   });
 
   // ---- start -----------------------------------------------------------------------------------------------
+  // anonymous counters for the owner's stats page (see api/hit.js): one visit per browser session, plus case opens and finishes
+  const hit = (e, extra) => { try { const body = JSON.stringify(Object.assign({ e }, extra)); if (navigator.sendBeacon) navigator.sendBeacon('/api/hit', new Blob([body], { type: 'application/json' })); else fetch('/api/hit', { method: 'POST', headers: { 'content-type': 'application/json' }, body, keepalive: true }); } catch (err) { /* counting is best effort */ } };
+  try {
+    if (!sessionStorage.getItem('ns:hit')) {
+      sessionStorage.setItem('ns:hit', '1');
+      let ref = ''; try { ref = new URL(document.referrer).hostname.replace(/^(www|l|m)\./, ''); } catch (err) { /* no referrer */ }
+      hit('visit', { src: new URLSearchParams(location.search).get('src') || ref || 'direct' });
+    }
+  } catch (err) { hit('visit', { src: 'direct' }); }
   if (!LS.get('ns:v2:seen', false)) { LS.set('ns:v2:seen', true); setTimeout(openHelp, 400); }
   // The ranked page needs to know who you are, so wait for the account check before drawing it.
   if (parseHash().name === 'ranked') refreshMe().then(onRoute);

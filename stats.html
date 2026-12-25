@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>Visitors - Nine Suspects</title>
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<style>
+  .stats { display: grid; gap: 18px; max-width: 900px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+  .tile { padding: 12px 14px; background: var(--paper); border: 2px solid var(--edge); }
+  .tile b { display: block; font: 800 2.6rem/1 var(--font-display); }
+  .tile span { font-size: .85rem; }
+  .bars { width: 100%; height: auto; display: block; }
+  .bars rect { fill: var(--accent); stroke: var(--edge); stroke-width: 1.5; }
+  .bars text { fill: currentColor; font: 700 11px var(--font-body); text-anchor: middle; }
+  .tbl { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  .tbl th, .tbl td { padding: 6px 8px; border-bottom: 1px solid var(--wall-line); text-align: right; }
+  .tbl th:first-child, .tbl td:first-child { text-align: left; }
+  .scroll { overflow-x: auto; }
+  form.tok { display: flex; gap: 8px; flex-wrap: wrap; }
+  form.tok input { flex: 1 1 220px; min-width: 0; padding: 10px; font: inherit; border: 2px solid var(--edge); background: var(--paper); color: inherit; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="top"><h1 class="brand"><a href="./" style="text-decoration:none;color:inherit">Nine Suspects</a></h1></header>
+  <main class="stats" id="root">
+    <article class="card" id="gate">
+      <h2>Visitors</h2>
+      <p>Enter your stats key to see how many people open the game. It is saved in this browser only.</p>
+      <form class="tok" id="form"><input id="tok" type="password" autocomplete="off" placeholder="Stats key" aria-label="Stats key"><button class="btn primary" type="submit">Show</button></form>
+      <p id="msg" role="status"></p>
+    </article>
+    <section id="out" hidden></section>
+  </main>
+</div>
+<script>
+(function () {
+  var $ = function (s) { return document.querySelector(s); };
+  var esc = function (s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  var KEY = 'ns:stats:key';
+  function get() { try { return localStorage.getItem(KEY) || ''; } catch (e) { return ''; } }
+  function put(v) { try { v ? localStorage.setItem(KEY, v) : localStorage.removeItem(KEY); } catch (e) { /* ignore */ } }
+  var sum = function (rows, f) { return rows.reduce(function (a, r) { return a + f(r); }, 0); };
+  function ev(r, k) { var n = 0; for (var x in r.events) if (x.indexOf(k + ':') === 0) n += r.events[x]; return n; }
+  function render(d) {
+    var rows = d.days, today = rows[0], week = rows.slice(0, 7);
+    var tile = function (n, l) { return '<div class="tile"><b>' + n + '</b><span>' + l + '</span></div>'; };
+    var max = Math.max.apply(null, rows.map(function (r) { return r.visitors; }).concat([1]));
+    var W = 600, H = 150, bw = W / rows.length, bars = rows.slice().reverse().map(function (r, i) {
+      var h = Math.round((r.visitors / max) * (H - 34)), x = i * bw + 4;
+      return '<rect x="' + x + '" y="' + (H - 18 - h) + '" width="' + (bw - 8) + '" height="' + Math.max(h, 1) + '"><title>' + r.day + ': ' + r.visitors + ' visitors</title></rect>' +
+        '<text x="' + (x + (bw - 8) / 2) + '" y="' + (H - 21 - h) + '">' + r.visitors + '</text><text x="' + (x + (bw - 8) / 2) + '" y="' + (H - 4) + '">' + r.day.slice(8) + '</text>';
+    }).join('');
+    var src = {}; rows.forEach(function (r) { for (var s in r.sources) src[s] = (src[s] || 0) + r.sources[s]; });
+    var srcRows = Object.keys(src).sort(function (a, b) { return src[b] - src[a]; }).map(function (s) { return '<tr><td>' + esc(s) + '</td><td>' + src[s] + '</td></tr>'; }).join('') || '<tr><td colspan="2">Nothing yet.</td></tr>';
+    var dayRows = rows.map(function (r) { return '<tr><td>' + r.day + '</td><td>' + r.visitors + '</td><td>' + r.visits + '</td><td>' + ev(r, 'start') + '</td><td>' + ev(r, 'done') + '</td></tr>'; }).join('');
+    $('#out').innerHTML = '<div class="stats">' +
+      '<div class="tiles">' + tile(today.visitors, 'visitors today') + tile(sum(week, function (r) { return r.visitors; }), 'visitors, last 7 days') + tile(sum(week, function (r) { return ev(r, 'start'); }), 'cases opened, 7 days') + tile(sum(week, function (r) { return ev(r, 'done'); }), 'cases finished, 7 days') + tile(d.accounts, 'accounts') + '</div>' +
+      '<article class="card"><h2>Visitors per day</h2><svg class="bars" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Visitors per day">' + bars + '</svg><p class="muted">' + esc(d.note) + '</p></article>' +
+      '<article class="card"><h2>Where they came from</h2><p class="muted">Add <b>?src=ig</b> to the link in your Instagram bio, <b>?src=tt</b> for TikTok, and so on. Opens without a tag show the site they came from, or direct.</p><div class="scroll"><table class="tbl"><thead><tr><th>Source</th><th>Visits</th></tr></thead><tbody>' + srcRows + '</tbody></table></div></article>' +
+      '<article class="card"><h2>Day by day</h2><div class="scroll"><table class="tbl"><thead><tr><th>Day (UTC)</th><th>Visitors</th><th>Visits</th><th>Opened</th><th>Finished</th></tr></thead><tbody>' + dayRows + '</tbody></table></div><p><button class="btn quiet" id="out-btn" type="button">Forget my key</button></p></article></div>';
+    $('#out-btn').onclick = function () { put(''); location.reload(); };
+  }
+  function load(tok) {
+    $('#msg').textContent = 'Loading\u2026';
+    fetch('/api/stats?days=14', { headers: { Authorization: 'Bearer ' + tok }, cache: 'no-store' }).then(function (r) { return r.json().then(function (j) { return { s: r.status, j: j }; }); }).then(function (x) {
+      if (x.s === 200) { put(tok); $('#gate').hidden = true; $('#out').hidden = false; render(x.j); return; }
+      if (x.s === 401) { put(''); $('#msg').textContent = 'That key is not right.'; return; }
+      $('#msg').textContent = x.j && x.j.message ? x.j.message : 'Could not load the numbers (' + x.s + ').';
+    }).catch(function () { $('#msg').textContent = 'Could not reach the server.'; });
+  }
+  $('#form').addEventListener('submit', function (e) { e.preventDefault(); var v = $('#tok').value.trim(); if (v) load(v); });
+  if (get()) load(get());
+})();
+</script>
+</body>
+</html>

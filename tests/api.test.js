@@ -191,6 +191,13 @@ async function t(name, fn) { try { await fn(); pass++; } catch (e) { fail++; con
       }
     }
   });
+  await t('results carry a walkthrough that ends on the culprit', async () => {
+    const id = 'd-' + (today - 4), cc = culpritOf(id);
+    const r = await anon.call('POST', '/api/play', { id, suspect: cc, tries: 0 });
+    const steps = r.body.reveal.steps; assert(Array.isArray(steps) && steps.length >= 5);
+    assert.deepStrictEqual(steps[steps.length - 1].left, [cc]);
+    for (let i = 1; i < steps.length; i++) assert(steps[i].left.every(x => steps[i - 1].left.includes(x)), 'each step only narrows');
+  });
   await t('clues: bad requests and ranked cases are refused', async () => {
     assert.strictEqual((await anon.call('GET', `/api/clue?id=d-${today}&n=4`)).status, 400);
     assert.strictEqual((await anon.call('GET', `/api/clue?id=d-${today}&n=0`)).status, 400);
@@ -215,6 +222,37 @@ async function t(name, fn) { try { await fn(); pass++; } catch (e) { fail++; con
   });
   await t('clues: an unsigned player gets clues but nothing is recorded or rated', async () => {
     const r = await anon.call('GET', `/api/clue?id=d-${today - 3}&n=1`); assert.strictEqual(r.status, 200);
+  });
+
+  // ---- visitor counters ------------------------------------------------------------------------
+  const TOKEN = 'test-stats-key-1234567890';
+  await t('stats: off until a key is configured, closed to the wrong key', async () => {
+    delete process.env.STATS_TOKEN;
+    assert.strictEqual((await anon.call('GET', '/api/stats')).status, 503);
+    process.env.STATS_TOKEN = TOKEN;
+    assert.strictEqual((await anon.call('GET', '/api/stats')).status, 401);
+    assert.strictEqual((await anon.call('GET', '/api/stats', undefined, { authorization: 'Bearer nope' })).status, 401);
+  });
+  await t('stats: counts visits, one visitor per browser per day, sources and case events', async () => {
+    const hit = (b, ua) => anon.call('POST', '/api/hit', b, { 'user-agent': ua || 'Mozilla/5.0 test-one' });
+    assert.strictEqual((await hit({ e: 'visit', src: 'IG' })).status, 204);
+    await hit({ e: 'visit', src: 'ig' });
+    await hit({ e: 'visit', src: '<script>bad things</script>' }, 'Mozilla/5.0 test-two');
+    await hit({ e: 'start', kind: 'daily' }); await hit({ e: 'start', kind: 'bogus' }); await hit({ e: 'done', kind: 'daily' });
+    await hit({ e: 'visit', src: 'ig' }, 'Googlebot/2.1'); // bots are ignored
+    assert.strictEqual((await hit({ e: 'nonsense' })).status, 400);
+    const r = await anon.call('GET', '/api/stats?days=2', undefined, { authorization: 'Bearer ' + TOKEN });
+    assert.strictEqual(r.status, 200);
+    const d = r.body.days[0];
+    assert.strictEqual(d.visits, 3, 'visits'); assert.strictEqual(d.visitors, 2, 'two browsers');
+    assert.strictEqual(d.sources.ig, 2); assert.strictEqual(d.sources.scriptbadthingsscript, 1, 'source text is cleaned');
+    assert.strictEqual(d.events['start:daily'], 1); assert.strictEqual(d.events['start:other'], 1); assert.strictEqual(d.events['done:daily'], 1);
+    assert.strictEqual(r.body.days.length, 2);
+    assert.strictEqual((await anon.call('GET', '/api/stats?t=' + TOKEN)).status, 200, 'the key also works as a query value');
+  });
+  await t('stats: the counters store no address or browser text', async () => {
+    const keys = await store.cmd('HGETALL', 'h:seen:' + new Date().toISOString().slice(0, 10));
+    assert(keys.every((v, i) => i % 2 === 1 || /^[0-9a-f]{20}$/.test(v)), 'only salted hashes');
   });
 
   // ---- abuse -------------------------------------------------------------------------------------

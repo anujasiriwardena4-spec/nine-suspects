@@ -2,6 +2,7 @@
  *   NODE_PATH=$(npm root -g) node tests/ui.test.js        (needs Playwright + Chromium)
  *   SHOTS=/some/dir node tests/ui.test.js                 (also saves screenshots) */
 process.env.NS_MIN_THINK_MS = '0';
+process.env.STATS_TOKEN = 'ui-test-stats-key-123456';
 const path = require('path');
 const fs = require('fs');
 const { chromium } = require('playwright');
@@ -37,6 +38,28 @@ const ok = (c, m) => { if (c) pass++; else { bad++; console.log('FAIL:', m); } }
   ok(await page.locator('.tier').count() === 6, 'six practice tiers');
   ok(/Sign in/.test(await page.locator('#btnAcct').innerText()), 'signed-out account button');
   await shot('02-home');
+
+  // ---- tutorial ----
+  await page.goto(base + '/#/learn');
+  await page.waitForSelector('.coach');
+  ok(/Welcome, detective/.test(await page.locator('.coach').innerText()), 'tutorial opens with a coach note');
+  await page.locator('[data-act="coachgo"]').click();
+  ok(/Trust/.test(await page.locator('.coach').innerText()), 'coach asks for a Trust mark');
+  await page.locator('.stmt [data-act="mark"][data-m="t"]').first().click();
+  ok(/glasses/.test(await page.locator('.coach').innerText()), 'coach asks to cross someone off');
+  await page.locator('.pick[data-i="6"]').click(); await page.locator('[data-act="cross"]').click(); // the culprit, on purpose
+  ok(/Careful/.test(await page.locator('.coach').innerText()), 'coach warns when the culprit is crossed off');
+  await page.locator('[data-act="cross"]').click(); // put back (the suspect is still selected)
+  for (const i of [0, 1, 2, 3, 4, 5, 7, 8]) { await page.locator(`.pick[data-i="${i}"]`).click(); await page.locator('[data-act="cross"]').click(); }
+  ok(/One suspect is left/.test(await page.locator('.coach').innerText()), 'coach says one suspect is left');
+  await page.locator('.pick[data-i="6"]').click(); await page.locator('#btnAccuse').click(); await page.locator('[data-act="doaccuse"]').click();
+  await page.waitForSelector('#dlg[open] .walk');
+  ok(/Case closed/i.test(await dlgText()) && await page.locator('.walk li').count() === 5, 'tutorial result shows the walkthrough');
+  ok(await page.evaluate(() => JSON.parse(localStorage.getItem('ns:v2:learned'))) === true, 'tutorial marks the player as taught');
+  await shot('02b-tutorial-done');
+  await closeDlg();
+  await page.goto(base + '/#/');
+  await page.waitForSelector('.home .card.daily');
 
   // ---- no sideways scroll at any width, both themes ----
   for (const w of [320, 360, 390, 768, 1100]) {
@@ -121,6 +144,13 @@ const ok = (c, m) => { if (c) pass++; else { bad++; console.log('FAIL:', m); } }
   ok(await page.locator('.mmr-line').count() === 1, 'signed-in daily result is rated');
   ok(/Nine Suspects #\d+/.test(await page.locator('#shareText').innerText()), 'share text built');
   ok(!/culprit|suspect \d/i.test(await page.locator('#shareText').innerText()), 'share text has no spoilers');
+  await page.locator('.walk summary').click();
+  ok(await page.locator('.walk li').count() === nw, 'walkthrough lists every witness');
+  const lastLeft = await page.locator('.walk li').last().locator('.mini i.on').count();
+  ok(lastLeft === 1, 'walkthrough ends on one suspect');
+  await page.evaluate(() => { navigator.canShare = () => false; });
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('[data-act="shareimg"]').click()]);
+  ok(dl.suggestedFilename() === 'nine-suspects.png', 'share image downloads as a png');
   await shot('07-results');
   await closeDlg();
   await shot('08-case-done');
@@ -198,6 +228,15 @@ const ok = (c, m) => { if (c) pass++; else { bad++; console.log('FAIL:', m); } }
   ok(over320 <= 0, 'case at 320px does not overflow sideways by ' + over320);
 
   ok(errors.length === 0, 'no console or page errors: ' + errors.join(' | '));
+  // ---- owner stats page ----
+  await page.goto(base + '/stats.html');
+  await page.fill('#tok', 'wrong key'); await page.locator('#form button').click();
+  await page.waitForFunction(() => /not right/.test(document.querySelector('#msg').textContent));
+  await page.fill('#tok', process.env.STATS_TOKEN); await page.locator('#form button').click();
+  await page.waitForSelector('#out .tile');
+  ok(await page.locator('#out .tile').count() === 5 && await page.locator('#out svg.bars rect').count() === 14, 'stats page shows tiles and 14 day bars');
+  ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'stats page has no sideways scroll');
+  await shot('99-stats');
   await browser.close(); server.close();
   console.log(`\nUI checks passed: ${pass}  failed: ${bad}`);
   process.exit(bad ? 1 : 0);

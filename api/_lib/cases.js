@@ -39,4 +39,4 @@ function caseById(id) {
 function payload(found) {
   return { id: found.id, kind: found.kind, number: found.n || null, maxTries: Rules.MAX_TRIES[found.kind], case: Engine.publicCase(found.case) };
 }
-module.exports = { caseById, payload, parseId, reveal: found => Engine.reveal(found.case) };
+module.exports = { caseById, payload, parseId, reveal: found => Object.assign(Engine.reveal(found.case), { steps: Engine.walkthrough(found.case) }) };

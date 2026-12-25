@@ -365,7 +365,21 @@ function reveal(c) {
   return { culprit: c.culprit, liars };
 }
 
+// How the case is solved, for the results screen: with the true liars fixed, each statement either keeps the suspects it
+// describes (honest witness) or throws them out (liar). `left` is who is still standing after statements 1..w.
+function walkthrough(c) {
+  const steps = [];
+  let left = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+  for (let w = 0; w < c.n; w++) {
+    const honest = !((c.liarMask >> w) & 1);
+    const fits = left.filter(s => holds(c.preds[w], s, c.liarMask, c.suspects) === honest);
+    steps.push({ w, honest, left: fits });
+    left = fits;
+  }
+  return steps;
+}
+
 module.exports = {
-  ORDER, VALUES, holds, worlds, countWorlds, masksFor, featuresOf, rate, generate, publicCase, reveal, ruleText,
+  ORDER, VALUES, holds, worlds, countWorlds, masksFor, featuresOf, rate, generate, publicCase, reveal, walkthrough, ruleText,
   mulberry32, levelOf, RATE, rowOf, colOf, nbrs, dirTarget, lineMembers,
 };
