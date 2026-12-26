@@ -20,6 +20,8 @@
     if (ids.length > 80) ids.slice(0, ids.length - 80).forEach(k => delete local.cases[k]);
     LS.set('ns:v2:cases', local.cases); LS.set('ns:v2:stats', local.stats);
   }
+  const Snd = n => { try { if (window.NS_Sound) window.NS_Sound.play(n); } catch (e) { /* sound is optional */ } };
+  const shakeWall = () => { const w = $('.wall'); if (!w) return; w.classList.remove('shake'); void w.offsetWidth; w.classList.add('shake'); w.addEventListener('animationend', () => w.classList.remove('shake'), { once: true }); };
   const buzz = p => { try { if (navigator.vibrate && !matchMedia('(prefers-reduced-motion: reduce)').matches) navigator.vibrate(p); } catch (e) { /* not supported */ } };
   const blankRec = () => ({ out: [], marks: {}, picks: [], wrong: [], tries: 0, done: false, correct: false, reveal: null, mmr: null, clues: [] });
 
@@ -252,7 +254,7 @@
       bar = `<p class="bar-msg">${rec.correct ? 'Case closed.' : 'The ' + esc(d.word) + ' got away.'}</p><div class="bar-btns"><button class="btn primary" data-act="results">See results</button></div>`;
     } else {
       bar = `<p class="bar-msg" id="feedback">${rec.tries ? `Not ${esc(d.suspects[rec.picks[rec.picks.length - 1]].short)}. ` : ''}${c.kind === 'tutorial' ? 'Wrong guesses cost nothing here.' : c.kind === 'ranked' ? 'You get one accusation. Make it count.' : left === 1 ? 'One accusation left.' : `${left} accusations.`}</p>
-        <div class="bar-btns">${c.kind === 'ranked' ? '<button class="btn quiet" data-act="giveup">Give up</button>' : clueBtn}<button class="btn primary big" id="btnAccuse" data-act="accuse" ${sel && !rec.out.includes(sel.i) ? '' : 'disabled'}>${sel ? (rec.out.includes(sel.i) ? esc(sel.short) + ' is crossed off' : 'Accuse ' + esc(sel.short)) : 'Select a suspect to accuse'}</button></div>`;
+        <div class="bar-btns">${c.kind === 'ranked' ? '<button class="btn quiet" data-act="giveup">Give up</button>' : clueBtn}<button class="btn primary big" id="btnAccuse" data-act="accuse" ${sel && !rec.out.includes(sel.i) ? '' : 'disabled'}>${sel ? (rec.out.includes(sel.i) ? esc(sel.short) + ' is crossed off' : 'Accuse ' + esc(sel.short)) : 'Select a suspect'}</button></div>`;
     }
     view.innerHTML = `
       <section class="case" data-id="${esc(c.id)}">
@@ -284,9 +286,9 @@
     if (r.top < 0 || r.bottom > innerHeight) el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
   }
-  function pick(i) { const c = S.cur; c.selected = c.selected === i ? null : i; drawCase(); const b = $(`.pick[data-i="${i}"]`); if (b) b.focus({ preventScroll: true }); }
-  function mark(w, m) { const r = S.cur.rec; buzz(6); r.marks[w] = r.marks[w] === m ? '' : m; if (!r.marks[w]) delete r.marks[w]; save(); drawCase(); const b = $(`[data-act="mark"][data-w="${w}"][data-m="${m}"]`); if (b) b.focus({ preventScroll: true }); }
-  function cross(i) { const c = S.cur, r = c.rec; const k = r.out.indexOf(i); if (k >= 0) r.out.splice(k, 1); else { r.out.push(i); c.justOut = i; buzz(8); } save(); drawCase(); c.justOut = null; }
+  function pick(i) { const c = S.cur; c.selected = c.selected === i ? null : i; Snd('tap'); drawCase(); const b = $(`.pick[data-i="${i}"]`); if (b) b.focus({ preventScroll: true }); }
+  function mark(w, m) { const r = S.cur.rec; buzz(6); Snd('mark'); r.marks[w] = r.marks[w] === m ? '' : m; if (!r.marks[w]) delete r.marks[w]; save(); drawCase(); const b = $(`[data-act="mark"][data-w="${w}"][data-m="${m}"]`); if (b) b.focus({ preventScroll: true }); }
+  function cross(i) { const c = S.cur, r = c.rec; const k = r.out.indexOf(i); if (k >= 0) r.out.splice(k, 1); else { r.out.push(i); c.justOut = i; buzz(8); Snd('cross'); } save(); drawCase(); c.justOut = null; }
 
   function confirmAccuse() {
     const c = S.cur, s = c.data.suspects[c.selected];
@@ -300,7 +302,7 @@
   async function doAccuse() {
     const c = S.cur;
     if (!c || S.busy || c.rec.done || c.selected === null) return;
-    S.busy = true;
+    S.busy = true; Snd('accuse');
     const i = c.selected;
     try {
       const r = c.kind === 'tutorial' ? tutorialResult(i) : c.kind === 'ranked' ? await api('/api/ranked', { suspect: i }) : await api('/api/play', { id: c.id, suspect: i, tries: c.rec.tries });
@@ -336,8 +338,11 @@
       c.selected = rec.reveal.culprit;
     } else { c.selected = null; }
     save(); drawAccount(); drawCase();
-    if (r.final) showResults();
-    else { toast(`Not ${c.data.suspects[i].short}. They are cleared.`); }
+    if (r.final) {
+      if (r.correct) { Snd('correct'); setTimeout(() => Snd('stamp'), 260); } else { Snd('wrong'); shakeWall(); setTimeout(() => Snd('lose'), 420); }
+      const wait = navigator.webdriver || matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1150;
+      if (wait) setTimeout(() => { if (S.cur === c && c.rec.done) showResults(); }, wait); else showResults();
+    } else { Snd('wrong'); shakeWall(); toast(`Not ${c.data.suspects[i].short}. They are cleared.`); }
   }
   function recordDaily(c, rec) {
     const st = local.stats;
@@ -377,7 +382,7 @@
         if (r !== 'viewed') { closeDlg(); toast(r === 'dismissed' ? 'Watch the whole ad to unlock the clue.' : 'No ad is available right now. Try again in a moment.'); return; }
       }
       const text = await fetchClue(c.id, n);
-      c.rec.clues.push(text); save(); closeDlg();
+      c.rec.clues.push(text); save(); closeDlg(); Snd('clue');
       if (S.cur === c) { drawCase(); pulse('.clues'); }
     } catch (e) { closeDlg(); toast(e.status === 409 ? 'This case is already closed.' : e.message); }
     finally { S.busy = false; }
@@ -610,6 +615,11 @@
     else if (a === 'logout') { try { await api('/api/auth', { action: 'logout' }); } catch (er) { /* ignore */ } S.me = null; closeDlg(); drawAccount(); if (route.name !== 'home') go('#/'); toast('Signed out.'); }
   });
   document.addEventListener('submit', e => { if (e.target.id === 'authForm') { e.preventDefault(); submitAuth(e.target); } });
+  (function () {
+    const b = $('#btnSound'); if (!b || !window.NS_Sound) { if (b) b.hidden = true; return; }
+    const sync = () => { const on = window.NS_Sound.enabled(); b.setAttribute('aria-pressed', on ? 'true' : 'false'); b.setAttribute('aria-label', on ? 'Sound on. Tap to mute.' : 'Sound off. Tap to turn on.'); };
+    sync(); b.addEventListener('click', () => { window.NS_Sound.set(!window.NS_Sound.enabled()); sync(); });
+  })();
   $('#btnHelp').addEventListener('click', openHelp);
   $('#btnBoard').addEventListener('click', openBoard);
   $('#btnAcct').addEventListener('click', () => (S.me || !S.ladder ? openRecord() : openAuth('login')));
