@@ -13,12 +13,12 @@ const Engine = require('../../api/_lib/engine');
 
 const OUT = process.argv[2];
 fs.mkdirSync(OUT, { recursive: true });
-const CASE_ID = 'r-700-1000030b4d4d'; // The Great Cake Sabotage: 5 witnesses, nobody lies, culprit is suspect 3
+const CASE_ID = process.argv[3] || 'r-700-1000030b4d4d'; // default: The Great Cake Sabotage (5 witnesses, nobody lies, culprit is suspect 3)
 const USER = 'night_owl';
 
 (async () => {
   const found = Cases.caseById(CASE_ID), pub = Engine.publicCase(found.case), rv = Engine.reveal(found.case);
-  fs.writeFileSync(path.join(OUT, 'puzzle.json'), JSON.stringify({ title: pub.title, word: pub.word, rule: pub.rule, rating: found.case.rating, culprit: rv.culprit, statements: pub.witnesses.map(w => ({ name: w.name, text: w.text })), suspects: pub.suspects.map(s => ({ i: s.i, name: s.name })) }, null, 1));
+  fs.writeFileSync(path.join(OUT, 'puzzle.json'), JSON.stringify({ title: pub.title, word: pub.word, rule: pub.rule, rating: found.case.rating, culprit: rv.culprit, steps: Cases.reveal(found).steps, statements: pub.witnesses.map(w => ({ name: w.name, text: w.text })), suspects: pub.suspects.map(s => ({ i: s.i, name: s.name })) }, null, 1));
   const server = await start(0);
   const base = 'http://127.0.0.1:' + server.address().port;
   const reg = await fetch(base + '/api/auth', { method: 'POST', headers: { 'content-type': 'application/json', origin: base }, body: JSON.stringify({ action: 'register', username: USER, password: 'demo-pass-12345' }) });
