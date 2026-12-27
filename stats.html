@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
-<title>Visitors - Nine Suspects</title>
+<title>Visitors</title>
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
@@ -21,61 +21,90 @@
   .tbl th, .tbl td { padding: 6px 8px; border-bottom: 1px solid var(--wall-line); text-align: right; }
   .tbl th:first-child, .tbl td:first-child { text-align: left; }
   .scroll { overflow-x: auto; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+  .tabs .btn { padding: 8px 10px; font-size: .85rem; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
+  .tabs .btn[aria-pressed="true"] { background: var(--accent); }
+  pre.snip { overflow-x: auto; padding: 10px; background: var(--paper); border: 2px solid var(--edge); font-size: .85rem; }
   form.tok { display: flex; gap: 8px; flex-wrap: wrap; }
   form.tok input { flex: 1 1 220px; min-width: 0; padding: 10px; font: inherit; border: 2px solid var(--edge); background: var(--paper); color: inherit; }
 </style>
 </head>
 <body>
 <div class="app">
-  <header class="top"><h1 class="brand"><a href="./" style="text-decoration:none;color:inherit">Nine Suspects</a></h1></header>
+  <header class="top"><h1 class="brand">Visitors</h1></header>
   <main class="stats" id="root">
     <article class="card" id="gate">
       <h2>Visitors</h2>
-      <p>Enter your stats key to see how many people open the game. It is saved in this browser only.</p>
+      <p>Enter your stats key to see how many people open your games. It is saved in this browser only.</p>
       <form class="tok" id="form"><input id="tok" type="password" autocomplete="off" placeholder="Stats key" aria-label="Stats key"><button class="btn primary" type="submit">Show</button></form>
       <p id="msg" role="status"></p>
     </article>
-    <section id="out" hidden></section>
+    <section id="out" hidden><nav class="tabs" id="tabs" aria-label="Game"></nav><div id="view"></div><p><button class="btn quiet" id="out-btn" type="button">Forget my key</button></p></section>
   </main>
 </div>
 <script>
 (function () {
   var $ = function (s) { return document.querySelector(s); };
   var esc = function (s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
-  var KEY = 'ns:stats:key';
-  function get() { try { return localStorage.getItem(KEY) || ''; } catch (e) { return ''; } }
-  function put(v) { try { v ? localStorage.setItem(KEY, v) : localStorage.removeItem(KEY); } catch (e) { /* ignore */ } }
+  var KEY = 'ns:stats:key', VIEW = 'ns:stats:view';
+  var GAMES = [['ns', 'Nine Suspects'], ['touchline', 'Touchline'], ['baseline', 'Baseline']];
+  var LAB = { ns: ['cases opened', 'cases finished'], touchline: ['players started', 'players finished'], baseline: ['players started', 'players finished'] };
+  var data = null, view = 'all';
+  function get(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+  function put(k, v) { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch (e) { /* ignore */ } }
   var sum = function (rows, f) { return rows.reduce(function (a, r) { return a + f(r); }, 0); };
   function ev(r, k) { var n = 0; for (var x in r.events) if (x.indexOf(k + ':') === 0) n += r.events[x]; return n; }
-  function render(d) {
-    var rows = d.days, today = rows[0], week = rows.slice(0, 7);
-    var tile = function (n, l) { return '<div class="tile"><b>' + n + '</b><span>' + l + '</span></div>'; };
+  var tile = function (n, l) { return '<div class="tile"><b>' + n + '</b><span>' + l + '</span></div>'; };
+  function chart(rows, label) {
     var max = Math.max.apply(null, rows.map(function (r) { return r.visitors; }).concat([1]));
     var W = 600, H = 150, bw = W / rows.length, bars = rows.slice().reverse().map(function (r, i) {
       var h = Math.round((r.visitors / max) * (H - 34)), x = i * bw + 4;
       return '<rect x="' + x + '" y="' + (H - 18 - h) + '" width="' + (bw - 8) + '" height="' + Math.max(h, 1) + '"><title>' + r.day + ': ' + r.visitors + ' visitors</title></rect>' +
         '<text x="' + (x + (bw - 8) / 2) + '" y="' + (H - 21 - h) + '">' + r.visitors + '</text><text x="' + (x + (bw - 8) / 2) + '" y="' + (H - 4) + '">' + r.day.slice(8) + '</text>';
     }).join('');
+    return '<svg class="bars" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc(label) + '">' + bars + '</svg>';
+  }
+  function overview() {
+    var n = data.games.ns.days.length, total = [];
+    for (var i = 0; i < n; i++) total.push({ day: data.games.ns.days[i].day, visitors: GAMES.reduce(function (a, g) { return a + data.games[g[0]].days[i].visitors; }, 0) });
+    var rows = GAMES.map(function (g) {
+      var d = data.games[g[0]].days, w = d.slice(0, 7);
+      return '<tr><td>' + g[1] + '</td><td>' + d[0].visitors + '</td><td>' + sum(w, function (r) { return r.visitors; }) + '</td><td>' + sum(d, function (r) { return r.visitors; }) + '</td><td>' + sum(w, function (r) { return ev(r, 'start'); }) + '</td><td>' + sum(w, function (r) { return ev(r, 'done'); }) + '</td></tr>';
+    }).join('');
+    return '<div class="stats"><div class="tiles">' + tile(total[0].visitors, 'visitors today, all games') + tile(sum(total.slice(0, 7), function (r) { return r.visitors; }), 'visitors, last 7 days, all games') + tile(data.accounts, 'Nine Suspects accounts') + '</div>' +
+      '<article class="card"><h2>Visitors per day, all games</h2>' + chart(total, 'Visitors per day, all games') + '<p class="muted">' + esc(data.note) + '</p></article>' +
+      '<article class="card"><h2>By game</h2><div class="scroll"><table class="tbl"><thead><tr><th>Game</th><th>Today</th><th>7d</th><th>' + n + 'd</th><th>Started (7d)</th><th>Finished (7d)</th></tr></thead><tbody>' + rows + '</tbody></table></div></article></div>';
+  }
+  function game(g) {
+    var rows = data.games[g].days, today = rows[0], week = rows.slice(0, 7), lab = LAB[g];
     var src = {}; rows.forEach(function (r) { for (var s in r.sources) src[s] = (src[s] || 0) + r.sources[s]; });
     var srcRows = Object.keys(src).sort(function (a, b) { return src[b] - src[a]; }).map(function (s) { return '<tr><td>' + esc(s) + '</td><td>' + src[s] + '</td></tr>'; }).join('') || '<tr><td colspan="2">Nothing yet.</td></tr>';
     var dayRows = rows.map(function (r) { return '<tr><td>' + r.day + '</td><td>' + r.visitors + '</td><td>' + r.visits + '</td><td>' + ev(r, 'start') + '</td><td>' + ev(r, 'done') + '</td></tr>'; }).join('');
-    $('#out').innerHTML = '<div class="stats">' +
-      '<div class="tiles">' + tile(today.visitors, 'visitors today') + tile(sum(week, function (r) { return r.visitors; }), 'visitors, last 7 days') + tile(sum(week, function (r) { return ev(r, 'start'); }), 'cases opened, 7 days') + tile(sum(week, function (r) { return ev(r, 'done'); }), 'cases finished, 7 days') + tile(d.accounts, 'accounts') + '</div>' +
-      '<article class="card"><h2>Visitors per day</h2><svg class="bars" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Visitors per day">' + bars + '</svg><p class="muted">' + esc(d.note) + '</p></article>' +
+    var empty = g !== 'ns' && !sum(rows, function (r) { return r.visits; });
+    var snip = '&lt;script defer src="' + esc(location.origin) + '/t.js" data-game="' + g + '"&gt;&lt;/script&gt;';
+    return '<div class="stats"><div class="tiles">' + tile(today.visitors, 'visitors today') + tile(sum(week, function (r) { return r.visitors; }), 'visitors, last 7 days') + tile(sum(week, function (r) { return ev(r, 'start'); }), lab[0] + ', 7 days') + tile(sum(week, function (r) { return ev(r, 'done'); }), lab[1] + ', 7 days') + (g === 'ns' ? tile(data.accounts, 'accounts') : '') + '</div>' +
+      (empty ? '<article class="card"><h2>No visits counted yet</h2><p>The game\u2019s page has to send its visits here. Add this one line inside its &lt;body&gt;, then deploy it:</p><pre class="snip"><code>' + snip + '</code></pre></article>' : '') +
+      '<article class="card"><h2>Visitors per day</h2>' + chart(rows, 'Visitors per day') + '<p class="muted">' + esc(data.note) + '</p></article>' +
       '<article class="card"><h2>Where they came from</h2><p class="muted">Add <b>?src=ig</b> to the link in your Instagram bio, <b>?src=tt</b> for TikTok, and so on. Opens without a tag show the site they came from, or direct.</p><div class="scroll"><table class="tbl"><thead><tr><th>Source</th><th>Visits</th></tr></thead><tbody>' + srcRows + '</tbody></table></div></article>' +
-      '<article class="card"><h2>Day by day</h2><div class="scroll"><table class="tbl"><thead><tr><th>Day (UTC)</th><th>Visitors</th><th>Visits</th><th>Opened</th><th>Finished</th></tr></thead><tbody>' + dayRows + '</tbody></table></div><p><button class="btn quiet" id="out-btn" type="button">Forget my key</button></p></article></div>';
-    $('#out-btn').onclick = function () { put(''); location.reload(); };
+      '<article class="card"><h2>Day by day</h2><div class="scroll"><table class="tbl"><thead><tr><th>Day (UTC)</th><th>Visitors</th><th>Visits</th><th>Started</th><th>Finished</th></tr></thead><tbody>' + dayRows + '</tbody></table></div></article></div>';
   }
+  function render() {
+    var tabs = [['all', 'All']].concat(GAMES);
+    $('#tabs').innerHTML = tabs.map(function (t) { return '<button class="btn" type="button" data-v="' + t[0] + '" aria-pressed="' + (view === t[0]) + '">' + t[1] + '</button>'; }).join('');
+    $('#view').innerHTML = view === 'all' ? overview() : game(view);
+  }
+  $('#tabs').addEventListener('click', function (e) { var b = e.target.closest('button[data-v]'); if (!b) return; view = b.getAttribute('data-v'); put(VIEW, view); render(); });
+  $('#out-btn').onclick = function () { put(KEY, ''); location.reload(); };
   function load(tok) {
     $('#msg').textContent = 'Loading\u2026';
     fetch('/api/stats?days=14', { headers: { Authorization: 'Bearer ' + tok }, cache: 'no-store' }).then(function (r) { return r.json().then(function (j) { return { s: r.status, j: j }; }); }).then(function (x) {
-      if (x.s === 200) { put(tok); $('#gate').hidden = true; $('#out').hidden = false; render(x.j); return; }
-      if (x.s === 401) { put(''); $('#msg').textContent = 'That key is not right.'; return; }
+      if (x.s === 200) { put(KEY, tok); data = x.j; var v = get(VIEW); view = v === 'all' || data.games[v] ? (v || 'all') : 'all'; $('#gate').hidden = true; $('#out').hidden = false; render(); return; }
+      if (x.s === 401) { put(KEY, ''); $('#msg').textContent = 'That key is not right.'; return; }
       $('#msg').textContent = x.j && x.j.message ? x.j.message : 'Could not load the numbers (' + x.s + ').';
     }).catch(function () { $('#msg').textContent = 'Could not reach the server.'; });
   }
   $('#form').addEventListener('submit', function (e) { e.preventDefault(); var v = $('#tok').value.trim(); if (v) load(v); });
-  if (get()) load(get());
+  if (get(KEY)) load(get(KEY));
 })();
 </script>
 </body>

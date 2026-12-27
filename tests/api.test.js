@@ -255,6 +255,26 @@ async function t(name, fn) { try { await fn(); pass++; } catch (e) { fail++; con
     assert(keys.every((v, i) => i % 2 === 1 || /^[0-9a-f]{20}$/.test(v)), 'only salted hashes');
   });
 
+  await t('stats: other games report cross-origin from their own address only, and get their own numbers', async () => {
+    const TL = 'https://touchline-ten-peach.vercel.app', BL = 'https://baseline-tennis-tau.vercel.app';
+    const hit = (b, origin) => anon.call('POST', '/api/hit', b, { 'user-agent': 'Mozilla/5.0 game-test', origin, 'content-type': 'text/plain' });
+    assert.strictEqual((await hit({ e: 'visit', g: 'touchline', src: 'ig' }, TL)).status, 204);
+    assert.strictEqual((await hit({ e: 'visit', g: 'touchline', src: 'ig' }, TL)).status, 204);
+    await hit({ e: 'start', g: 'touchline', kind: 'build' }, TL); await hit({ e: 'done', g: 'touchline', kind: 'Build!' }, TL);
+    assert.strictEqual((await hit({ e: 'visit', g: 'baseline', src: 'tt' }, BL)).status, 204);
+    assert.strictEqual((await hit({ e: 'visit', g: 'touchline', src: 'x' }, 'https://evil.example.com')).status, 403, 'unknown site');
+    assert.strictEqual((await hit({ e: 'visit', g: 'touchline', src: 'x' }, BL)).status, 403, 'a game cannot report for another');
+    assert.strictEqual((await hit({ e: 'nonsense', g: 'touchline' }, TL)).status, 400);
+    assert.strictEqual((await anon.call('OPTIONS', '/api/hit', undefined, { origin: TL })).status, 204, 'preflight');
+    const r = await anon.call('GET', '/api/stats?days=1', undefined, { authorization: 'Bearer ' + TOKEN });
+    const tl = r.body.games.touchline.days[0], bl = r.body.games.baseline.days[0];
+    assert.strictEqual(tl.visits, 2); assert.strictEqual(tl.visitors, 1, 'one browser'); assert.strictEqual(tl.sources.ig, 2);
+    assert.strictEqual(tl.events['start:build'], 1); assert.strictEqual(tl.events['done:build'], 1, 'kind is cleaned');
+    assert.strictEqual(bl.visitors, 1); assert.strictEqual(bl.sources.tt, 1);
+    assert.strictEqual(r.body.games.ns.days[0].visits, 3, 'Nine Suspects numbers are untouched');
+    assert.deepStrictEqual(r.body.days, r.body.games.ns.days, 'older stats pages still work');
+  });
+
   // ---- abuse -------------------------------------------------------------------------------------
   await t('registration is rate limited per address', async () => {
     const j = jar(); let last;
