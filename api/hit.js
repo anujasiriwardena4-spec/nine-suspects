@@ -1,8 +1,8 @@
 'use strict';
 /* POST /api/hit  {e: 'visit'|'start'|'done', g?, src?, kind?}   anonymous counters for the owner's stats page.
  * g names the game: 'ns' (Nine Suspects, the default), 'touchline' or 'baseline'. The other two games report here from
- * their own pages through /t.js, so the request is cross-origin and is accepted only when it comes from that game's own
- * address (its vercel.app address, or a custom domain listed in GAME_HOSTS="touchline=touchline.example.com,...").
+ * their own pages through /t.js, so the request is cross-origin and is accepted only when it comes from that game's one
+ * live address (touchline-ten-peach.vercel.app, baseline-tennis-tau.vercel.app, or a custom domain listed in GAME_HOSTS).
  * Nothing about a person is stored. A visitor is counted once a day through a hash of (ip, browser, day, server secret)
  * that lives for two days and is never written next to anything else. Counts are kept for 120 days. */
 const crypto = require('crypto');
@@ -16,9 +16,12 @@ const GAMES = ['ns', 'touchline', 'baseline'];
 const clean = (s, n) => String(s || '').toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, n);
 const dayOf = t => new Date(t).toISOString().slice(0, 10);
 const hostOf = u => { try { return new URL(String(u)).hostname.toLowerCase(); } catch (e) { return ''; } };
+// Only these exact addresses may report visits, so previews, other aliases and copies of a game are never counted.
+// A custom domain can be added without a code change: GAME_HOSTS="touchline=touchline.example.com,baseline=baseline.example.com"
+const HOSTS = { touchline: ['touchline-ten-peach.vercel.app'], baseline: ['baseline-tennis-tau.vercel.app'] };
 function hostOk(g, host) {
   if (!host || g === 'ns') return false;
-  if (new RegExp('^' + g + '[a-z0-9-]*\\.vercel\\.app$').test(host)) return true;
+  if ((HOSTS[g] || []).includes(host)) return true;
   return String(process.env.GAME_HOSTS || '').split(',').some(p => { const kv = p.trim().toLowerCase().split('='); return kv[0] === g && kv[1] === host; });
 }
 const prefix = g => (g === 'ns' ? 'h:' : 'h:' + g + ':'); // Nine Suspects keeps its original keys so the history carries on

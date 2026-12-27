@@ -263,6 +263,8 @@ async function t(name, fn) { try { await fn(); pass++; } catch (e) { fail++; con
     await hit({ e: 'start', g: 'touchline', kind: 'build' }, TL); await hit({ e: 'done', g: 'touchline', kind: 'Build!' }, TL);
     assert.strictEqual((await hit({ e: 'visit', g: 'baseline', src: 'tt' }, BL)).status, 204);
     assert.strictEqual((await hit({ e: 'visit', g: 'touchline', src: 'x' }, 'https://evil.example.com')).status, 403, 'unknown site');
+    assert.strictEqual((await hit({ e: 'visit', g: 'touchline', src: 'x' }, 'https://touchline-anujasiriwardena4-4704s-projects.vercel.app')).status, 403, 'only the one live address counts, not another alias');
+    assert.strictEqual((await hit({ e: 'visit', g: 'touchline', src: 'x' }, 'https://touchline-e4u0ohd7o-anujasiriwardena4-4704s-projects.vercel.app')).status, 403, 'previews are not counted');
     assert.strictEqual((await hit({ e: 'visit', g: 'touchline', src: 'x' }, BL)).status, 403, 'a game cannot report for another');
     assert.strictEqual((await hit({ e: 'nonsense', g: 'touchline' }, TL)).status, 400);
     assert.strictEqual((await anon.call('OPTIONS', '/api/hit', undefined, { origin: TL })).status, 204, 'preflight');
