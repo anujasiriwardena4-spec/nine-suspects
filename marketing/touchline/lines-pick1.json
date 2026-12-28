@@ -1,0 +1,12 @@
+{
+  "n1": { "voice": "bm_george", "speed": 1.0, "text": "Eighty-ninth minute. Nil nil." },
+  "n2": { "voice": "bm_george", "speed": 1.0, "text": "Your striker is average." },
+  "c1": { "voice": "am_adam", "speed": 1.0, "text": "I can steal one stat from a legend." },
+  "c2": { "voice": "am_adam", "speed": 1.0, "text": "Which one makes a striker better?" },
+  "n3": { "voice": "bm_george", "speed": 1.0, "text": "Messi, dribbling. Xavi, passing. Haaland, shooting." },
+  "n4": { "voice": "bm_george", "speed": 1.0, "text": "You've got five seconds." },
+  "r1": { "voice": "bm_george", "speed": 1.0, "text": "The answer was..." },
+  "r2": { "voice": "bm_george", "speed": 1.0, "text": "Shooting." },
+  "r3": { "voice": "bm_george", "speed": 1.0, "text": "Plus eight for Haaland. Plus six for Messi. And zero for Xavi." },
+  "r4": { "voice": "bm_george", "speed": 1.0, "text": "Did you get it? Comment your time." }
+}
