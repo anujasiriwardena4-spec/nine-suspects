@@ -1,0 +1,77 @@
+{
+  "n1": {
+    "voice": "bm_george",
+    "speed": 1.0,
+    "text": "The museum lights went out."
+  },
+  "n2": {
+    "voice": "bm_george",
+    "speed": 1.0,
+    "text": "The painting is gone."
+  },
+  "n3": {
+    "voice": "bm_george",
+    "speed": 1.0,
+    "text": "Three suspects."
+  },
+  "n4": {
+    "voice": "bm_george",
+    "speed": 1.0,
+    "text": "Only one statement is true."
+  },
+  "q1": {
+    "voice": "bm_george",
+    "speed": 1.05,
+    "text": "Vale. Who took it?"
+  },
+  "a1": {
+    "voice": "af_nicole",
+    "speed": 1.05,
+    "text": "Thorne is lying."
+  },
+  "q2": {
+    "voice": "bm_george",
+    "speed": 1.05,
+    "text": "Thorne?"
+  },
+  "a2": {
+    "voice": "am_michael",
+    "speed": 1.05,
+    "text": "Finch did it."
+  },
+  "q3": {
+    "voice": "bm_george",
+    "speed": 1.05,
+    "text": "Finch?"
+  },
+  "a3": {
+    "voice": "bf_emma",
+    "speed": 1.05,
+    "text": "Thorne didn't do it."
+  },
+  "n5": {
+    "voice": "bm_george",
+    "speed": 1.05,
+    "text": "You've got five seconds."
+  },
+  "r1": {
+    "voice": "bm_george",
+    "speed": 0.95,
+    "text": "The thief was..."
+  },
+  "r2": {
+    "voice": "bm_george",
+    "speed": 0.95,
+    "text": "Thorne."
+  },
+  "r3": {
+    "voice": "bm_george",
+    "speed": 1.05,
+    "text": "If Thorne did it, only Vale tells the truth."
+  },
+  "r4": {
+    "voice": "bm_george",
+    "speed": 1.05,
+    "text": "Did you get it? Comment your time."
+  }
+}
