@@ -1,0 +1,52 @@
+{
+  "h1": {
+    "voice": "am_michael",
+    "speed": 1.25,
+    "text": "Nine suspects. Five witnesses. Find the thief."
+  },
+  "w1": {
+    "voice": "af_nicole",
+    "speed": 1.2,
+    "text": "The thief wasn't in the middle row."
+  },
+  "w2": {
+    "voice": "bm_daniel",
+    "speed": 1.2,
+    "text": "The thief wasn't on the right side."
+  },
+  "w3": {
+    "voice": "bf_emma",
+    "speed": 1.2,
+    "text": "The thief wasn't on the left side."
+  },
+  "w4": {
+    "voice": "am_adam",
+    "speed": 1.2,
+    "text": "The thief had no umbrella. I'm certain."
+  },
+  "w5": {
+    "voice": "af_bella",
+    "speed": 1.2,
+    "text": "It wasn't Ramsay or Crane. I was with them."
+  },
+  "n2": {
+    "voice": "am_michael",
+    "speed": 1.05,
+    "text": "You've got five seconds."
+  },
+  "r1": {
+    "voice": "am_michael",
+    "speed": 1.05,
+    "text": "Let's cross them off."
+  },
+  "r2": {
+    "voice": "am_michael",
+    "speed": 1.0,
+    "text": "Suspect two."
+  },
+  "r3": {
+    "voice": "am_michael",
+    "speed": 1.05,
+    "text": "Did you get it? Comment your time."
+  }
+}
