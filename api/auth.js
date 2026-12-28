@@ -8,7 +8,7 @@ const store = require('./_lib/store');
 
 async function me(username) {
   const st = await Users.stats(username, true);
-  return Object.assign({ username }, st);
+  return Object.assign({ username, inv: await Users.inv(username) }, st);
 }
 async function get(req, res) {
   if (!store.ready()) return H.send(res, 200, { user: null, ladder: false });
@@ -33,7 +33,7 @@ async function post(req, res) {
   if (b.action === 'register') {
     const bad = Auth.checkCredentials(username, password);
     if (bad) return H.send(res, 400, { error: 'invalid', message: bad });
-    const made = await Users.create(username, password);
+    const made = await Users.create(username, password, b.bank);
     if (!made) return H.send(res, 409, { error: 'taken', message: 'That username is taken. Try another.' });
     return H.send(res, 200, { user: await me(username) }, { 'Set-Cookie': Auth.cookieHeader(Auth.makeSession(username)) });
   }

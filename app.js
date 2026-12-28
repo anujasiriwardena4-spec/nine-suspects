@@ -20,6 +20,12 @@
     if (ids.length > 80) ids.slice(0, ids.length - 80).forEach(k => delete local.cases[k]);
     LS.set('ns:v2:cases', local.cases); LS.set('ns:v2:stats', local.stats);
   }
+  // Case Points: signed-in players have them on the server; guests keep a count here and can carry it into a new account.
+  const cpLocal = LS.get('ns:v2:cp', { pts: 0 });
+  const saveCp = () => LS.set('ns:v2:cp', cpLocal);
+  const myInv = () => (S.me && S.me.inv) || { pts: cpLocal.pts, own: [], eq: Shop.DEFAULTS, guest: true };
+  const points = () => myInv().pts;
+  function applyLook() { const eq = myInv().eq, r = document.documentElement; r.dataset.wall = eq.wall; r.dataset.stamp = eq.stamp; }
   const Snd = n => { try { if (window.NS_Sound) window.NS_Sound.play(n); } catch (e) { /* sound is optional */ } };
   const shakeWall = () => { const w = $('.wall'); if (!w) return; w.classList.remove('shake'); void w.offsetWidth; w.classList.add('shake'); w.addEventListener('animationend', () => w.classList.remove('shake'), { once: true }); };
   const buzz = p => { try { if (navigator.vibrate && !matchMedia('(prefers-reduced-motion: reduce)').matches) navigator.vibrate(p); } catch (e) { /* not supported */ } };
@@ -70,8 +76,10 @@
   // ---- header ----------------------------------------------------------------------------------------------
   function drawAccount() {
     const b = $('#btnAcct');
-    if (S.me) { b.innerHTML = `<span class="acct-name">${esc(S.me.username)}</span><span class="acct-mmr">${S.me.mmr}</span>`; b.setAttribute('aria-label', `Your account: ${S.me.username}, rating ${S.me.mmr}`); }
+    if (S.me) { const bd = S.me.inv && S.me.inv.eq.badge !== Shop.DEFAULTS.badge ? Shop.badgeSvg(S.me.inv.eq.badge, 16) : ''; b.innerHTML = `${bd}<span class="acct-name">${esc(S.me.username)}</span><span class="acct-mmr">${S.me.mmr}</span>`; b.setAttribute('aria-label', `Your account: ${S.me.username}, rating ${S.me.mmr}`); }
     else { b.textContent = 'Sign in'; b.setAttribute('aria-label', 'Sign in or create an account'); }
+    const pill = $('#cpPill'); if (pill) { pill.textContent = points(); pill.hidden = !points(); }
+    applyLook();
     if (route.name === 'home') drawHome();
   }
 
@@ -96,7 +104,7 @@
       if (r.name === 'ranked') {
         if (!S.me) { go('#/'); openAuth('login', 'Sign in to play ranked.'); return; }
         const d = await api('/api/ranked');
-        S.me = Object.assign({ username: S.me.username }, d.ladder);
+        S.me = Object.assign({ username: S.me.username, inv: S.me.inv }, d.ladder);
         drawAccount(); startCase(d);
       } else {
         startCase(await api('/api/play?id=' + encodeURIComponent(r.id)));
@@ -153,6 +161,9 @@
           <p class="muted next">Next case in <span id="clock">${untilMidnight()}</span></p>
         </article>
         <article class="card ladder">${ladder}</article>
+        <article class="card shopcard"><h2>Case Points</h2><p class="big-mmr"><span>${points()}</span> <small>to spend</small></p>
+          <p class="muted">Solve cases to earn points. Spend them on wall themes, stamps, badges and titles. They never change a case or your rating.</p>
+          <button class="btn primary" data-act="shop">Open the shop</button></article>
         <section class="card practice">
           <h2>Practice</h2>
           <p class="muted">Unrated cases. Pick how hard you want it.</p>
@@ -331,10 +342,17 @@
       buzz(r.correct ? [18, 40, 28] : 70); hit('done', { kind: c.kind });
       if (c.kind === 'tutorial') LS.set('ns:v2:learned', true);
       rec.done = true; rec.correct = !!r.correct; rec.reveal = r.reveal; rec.mmr = r.mmr || null;
-      if (r.ladder && S.me) S.me = Object.assign({ username: S.me.username }, r.ladder);
+      if (r.ladder && S.me) S.me = Object.assign({ username: S.me.username, inv: S.me.inv }, r.ladder);
       if (r.mmr && S.me) { S.me.mmr = r.mmr.after; S.me.title = r.mmr.title; }
       if (r.rank && S.me) S.me.rank = r.rank;
       if (c.kind === 'daily') recordDaily(c, rec);
+      if (c.kind !== 'tutorial') {
+        if (r.earned && S.me) { rec.earned = { cp: r.earned.cp, capped: !!r.earned.capped }; if (S.me.inv) S.me.inv.pts = r.earned.pts; }
+        else if (!S.me) {
+          const cp = Shop.earn(c.kind, { correct: !!r.correct, tries: rec.tries, clues: rec.clues ? rec.clues.length : 0 });
+          cpLocal.pts += cp; saveCp(); rec.earned = { cp, guest: true };
+        }
+      }
       c.selected = rec.reveal.culprit;
     } else { c.selected = null; }
     save(); drawAccount(); drawCase();
@@ -432,10 +450,17 @@
       ${walkHtml(d, rv)}
       ${m ? `<div class="mmr-line"><span class="mmr-new">${m.after}</span><span class="mmr-d ${m.delta >= 0 ? 'up' : 'down'}">${m.delta >= 0 ? '+' : ''}${m.delta}</span><span class="muted">${esc(m.title)}${S.me && S.me.rank ? ` \u00b7 rank ${S.me.rank}` : ''}</span></div>`
         : c.kind === 'daily' && !S.me && S.ladder ? '<p class="muted">Sign in before your next daily case to have it rated.</p>' : ''}
+      ${rec.earned ? earnHtml(rec.earned) : ''}
       ${m && rec.correct && rec.clues && rec.clues.length ? '<p class="muted">You used a clue, so this solve was scored as a second-try solve.</p>' : ''}
       <pre class="share" id="shareText">${esc(shareText())}</pre>
       <div class="dlg-actions"><button class="btn primary" data-act="share">Share result</button><button class="btn" data-act="shareimg">Share image</button>${next}<button class="btn" data-act="home">Menu</button></div>`;
     openDlg();
+  }
+  function earnHtml(e) {
+    if (e.capped) return `<p class="muted">Practice pays up to ${Shop.PRACTICE_DAILY_CAP * Shop.earn('practice', { correct: true })} points a day and you have reached it. Daily and ranked cases still pay.</p>`;
+    if (!e.cp) return '';
+    if (e.guest) return `<div class="earn-line"><span><b>+${e.cp}</b> Case Points</span><span class="muted">Create an account to keep them and get ${Shop.WELCOME} bonus points.</span><button class="btn" data-act="authmode" data-mode="register">Create account</button></div>`;
+    return `<div class="earn-line"><span><b>+${e.cp}</b> Case Points</span><span class="muted">${points()} to spend</span><button class="btn" data-act="shop">Open the shop</button></div>`;
   }
   async function shareImage() {
     const c = S.cur;
@@ -527,8 +552,9 @@
       dlgBody.innerHTML = `<h2>${esc(m.username)}</h2>
         <p class="big-mmr"><span>${m.mmr}</span> <small>${esc(m.title)}${m.rank ? ` \u00b7 rank ${m.rank}` : ''}</small></p>
         <div class="stat-grid"><div class="stat"><span class="num">${m.played}</span><span class="lbl">Rated cases</span></div><div class="stat"><span class="num">${m.solved}</span><span class="lbl">Solved</span></div><div class="stat"><span class="num">${m.played ? Math.round(100 * m.solved / m.played) : 0}</span><span class="lbl">Solve %</span></div><div class="stat"><span class="num">${m.peak}</span><span class="lbl">Peak</span></div></div>
+        <p class="muted cp-sub">${Shop.badgeSvg(m.inv.eq.badge, 16)}${m.inv.pts} Case Points${m.inv.eq.title !== Shop.DEFAULTS.title ? ` \u00b7 ${esc(Shop.byId(m.inv.eq.title).name)}` : ''}</p>
         <h3>Daily record on this device</h3>${dailyStats()}
-        <div class="dlg-actions"><button class="btn" data-act="logout">Sign out</button></div>`;
+        <div class="dlg-actions"><button class="btn primary" data-act="shop">Open the shop</button><button class="btn" data-act="logout">Sign out</button></div>`;
     } else {
       dlgBody.innerHTML = `<h2>Your record</h2>${dailyStats()}${S.ladder ? '<p>Sign in to get a rating and join the leaderboard.</p><div class="dlg-actions"><button class="btn primary" data-act="auth">Sign in or create an account</button></div>' : ''}`;
     }
@@ -544,6 +570,7 @@
     const reg = mode === 'register';
     dlgBody.innerHTML = `<h2>${reg ? 'Create an account' : 'Sign in'}</h2>
       ${note ? `<p class="muted">${esc(note)}</p>` : ''}
+      ${reg ? `<p class="bonus">Free. You start with <b>${Shop.WELCOME} Case Points</b> for the shop${cpLocal.pts ? `, plus the <b>${Math.min(cpLocal.pts, Shop.BANK_CAP)}</b> you have already earned` : ''}.</p>` : ''}
       <div class="tabs" role="tablist"><button type="button" role="tab" aria-selected="${!reg}" data-act="authmode" data-mode="login">Sign in</button><button type="button" role="tab" aria-selected="${reg}" data-act="authmode" data-mode="register">Create account</button></div>
       <form id="authForm" class="form" novalidate>
         <label for="fUser">Username</label><input id="fUser" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="16" required>
@@ -561,8 +588,9 @@
     const err = $('#fErr'), go = $('#fGo');
     err.hidden = true; go.disabled = true;
     try {
-      const j = await api('/api/auth', { action: reg ? 'register' : 'login', username: form.username.value.trim(), password: form.password.value });
-      S.me = j.user; closeDlg(); drawAccount(); toast(`${reg ? 'Welcome' : 'Welcome back'}, ${j.user.username}.`);
+      const j = await api('/api/auth', { action: reg ? 'register' : 'login', username: form.username.value.trim(), password: form.password.value, bank: reg ? cpLocal.pts : undefined });
+      S.me = j.user; if (reg) { cpLocal.pts = 0; saveCp(); }
+      closeDlg(); drawAccount(); toast(reg ? `Welcome, ${j.user.username}. ${j.user.inv.pts} Case Points are ready to spend.` : `Welcome back, ${j.user.username}.`);
     } catch (e) { err.textContent = e.message; err.hidden = false; go.disabled = false; }
   }
   async function openBoard() {
@@ -574,11 +602,61 @@
       if (!dlg.open || !$('#boardBody')) return;
       const me = S.me && S.me.username;
       $('#boardBody').innerHTML = j.offline ? '<p>The leaderboard opens soon.</p>' : !j.rows.length ? '<p>Nobody has played ranked yet. Be the first.</p>'
-        : `<ol class="board">${j.rows.map((r, i) => `<li class="${r.username === me ? 'me' : ''}"><span class="rk">${i + 1}</span><span class="un">${esc(r.username)}<small>${esc(r.title)}</small></span><span class="sv">${r.solved}/${r.played}</span><b class="mm">${r.mmr}</b></li>`).join('')}</ol><p class="muted">${j.total} player${j.total === 1 ? '' : 's'}. Updates every few seconds.</p>`;
+        : `<ol class="board">${j.rows.map((r, i) => `<li class="${r.username === me ? 'me' : ''}"><span class="rk">${i + 1}</span><span class="un">${r.badge ? Shop.badgeSvg(r.badge, 16) : ''}${esc(r.username)}<small>${esc(r.title)}${r.flair ? ' \u00b7 ' + esc(r.flair) : ''}</small></span><span class="sv">${r.solved}/${r.played}</span><b class="mm">${r.mmr}</b></li>`).join('')}</ol><p class="muted">${j.total} player${j.total === 1 ? '' : 's'}. Updates every few seconds.</p>`;
     };
     dlgBody.innerHTML = '<h2>Leaderboard</h2><div id="boardBody"><p class="muted" role="status">Loading\u2026</p></div>';
     await draw();
     boardTimer = setInterval(draw, 10000);
+  }
+
+  // ---- shop ------------------------------------------------------------------------------------------------
+  const SAMPLE = [
+    { skin: '#e0a97a', coat: 'blue', hair: 'brown', hat: 'none', glasses: 'no', hold: 'nothing' },
+    { skin: '#a56a43', coat: 'red', hair: 'black', hat: 'cap', glasses: 'yes', hold: 'briefcase' },
+    { skin: '#f2c9a0', coat: 'green', hair: 'gray', hat: 'none', glasses: 'no', hold: 'umbrella' },
+  ];
+  let shopTab = 'wall';
+  function previewHtml(it) {
+    if (it.kind === 'wall') return `<div class="wall mini-wall" data-wall="${it.id}">${SAMPLE.map(x => `<div class="slot">${Figures.suspect(x)}</div>`).join('')}</div>`;
+    if (it.kind === 'stamp') return `<div class="pv pv-stamp" data-stamp="${it.id}"><span class="stamp guilty">Guilty</span></div>`;
+    if (it.kind === 'badge') return `<div class="pv pv-badge">${it.price ? Shop.badgeSvg(it.id, 40) : '<span class="muted">none</span>'}</div>`;
+    return `<div class="pv pv-title">${it.price ? esc(it.name) : '<span class="muted">none</span>'}</div>`;
+  }
+  function itemHtml(it, inv) {
+    const owned = it.price === 0 || inv.own.indexOf(it.id) >= 0, worn = inv.eq[it.kind] === it.id;
+    let btn;
+    if (worn) btn = '<button class="btn" disabled>Worn</button>';
+    else if (owned) btn = `<button class="btn" data-act="equip" data-kind="${it.kind}" data-id="${it.id}">Wear</button>`;
+    else if (inv.guest) btn = `<button class="btn" data-act="authmode" data-mode="register">${it.price} points</button>`;
+    else if (inv.pts < it.price) btn = `<button class="btn" disabled>Need ${it.price - inv.pts} more</button>`;
+    else btn = `<button class="btn primary" data-act="buy" data-id="${it.id}">Buy \u00b7 ${it.price}</button>`;
+    return `<article class="item ${worn ? 'worn' : ''}">${previewHtml(it)}<h3>${esc(it.name)}</h3>${it.note ? `<p class="muted">${esc(it.note)}</p>` : ''}${btn}</article>`;
+  }
+  function renderShop() {
+    if (!dlg.open || !$('#shopRoot')) return;
+    const inv = myInv(), kind = Shop.KINDS.find(k => k.key === shopTab) || Shop.KINDS[0];
+    $('#shopRoot').innerHTML = `
+      <p class="cp-line"><b class="cp-num">${inv.pts}</b> Case Points</p>
+      ${inv.guest ? `<p class="bonus">${S.ladder ? `Points you earn as a guest are kept on this device. <button class="link" data-act="authmode" data-mode="register">Create a free account</button> to spend them and get ${Shop.WELCOME} bonus points.` : 'Accounts open soon. Your points are kept on this device until then.'}</p>` : '<p class="muted">Cosmetic only. Nothing here changes a case, a clue or your rating.</p>'}
+      <div class="tabs" role="tablist">${Shop.KINDS.map(k => `<button type="button" role="tab" aria-selected="${k.key === kind.key}" data-act="shoptab" data-kind="${k.key}">${k.label}</button>`).join('')}</div>
+      <p class="muted">${kind.blurb}</p>
+      <div class="shop-grid">${Shop.ofKind(kind.key).map(it => itemHtml(it, inv)).join('')}</div>
+      <p class="muted earn-help">Earn points: daily case up to ${Shop.earn('daily', { correct: true, tries: 1, clues: 0 })}, ranked case ${Shop.earn('ranked', { correct: true, rating: 1000 })} to ${Shop.earn('ranked', { correct: true, rating: 2600 })}, practice case ${Shop.earn('practice', { correct: true })} (up to ${Shop.PRACTICE_DAILY_CAP} a day).</p>`;
+  }
+  async function openShop(kind) {
+    if (kind) shopTab = kind;
+    dlgBody.innerHTML = '<h2>Shop</h2><div id="shopRoot"></div>';
+    openDlg(); renderShop();
+    if (S.me) { try { const j = await api('/api/shop'); S.me.inv = j.inv; drawAccount(); renderShop(); } catch (e) { /* keep what we have */ } }
+  }
+  async function shopAct(a, d) {
+    if (S.busy) return; S.busy = true;
+    try {
+      const it = Shop.byId(d.id);
+      const j = await api('/api/shop', a === 'buy' ? { action: 'buy', id: d.id } : { action: 'equip', kind: d.kind, id: d.id });
+      S.me.inv = j.inv; Snd(a === 'buy' ? 'stamp' : 'tap'); drawAccount(); renderShop();
+      toast(a === 'buy' ? `${it.name} is yours, and it is on.` : `Now wearing ${it.name}.`);
+    } catch (e) { toast(e.message); } finally { S.busy = false; }
   }
 
   // ---- events ----------------------------------------------------------------------------------------------
@@ -610,6 +688,9 @@
     else if (a === 'learn') { closeDlg(); go('#/learn'); }
     else if (a === 'coachgo') { S.cur.coachStarted = true; drawCase(); }
     else if (a === 'close') closeDlg();
+    else if (a === 'shop') openShop();
+    else if (a === 'shoptab') { shopTab = t.dataset.kind; renderShop(); }
+    else if (a === 'buy' || a === 'equip') shopAct(a, t.dataset);
     else if (a === 'auth') openAuth('login');
     else if (a === 'authmode') openAuth(t.dataset.mode);
     else if (a === 'logout') { try { await api('/api/auth', { action: 'logout' }); } catch (er) { /* ignore */ } S.me = null; closeDlg(); drawAccount(); if (route.name !== 'home') go('#/'); toast('Signed out.'); }
@@ -622,6 +703,7 @@
   })();
   $('#btnHelp').addEventListener('click', openHelp);
   $('#btnBoard').addEventListener('click', openBoard);
+  $('#btnShop').addEventListener('click', () => openShop());
   $('#btnAcct').addEventListener('click', () => (S.me || !S.ladder ? openRecord() : openAuth('login')));
   $('#brand').addEventListener('click', () => go('#/'));
   window.addEventListener('hashchange', onRoute);

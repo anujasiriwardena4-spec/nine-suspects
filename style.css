@@ -399,3 +399,79 @@ dialog::backdrop { background: rgba(8, 14, 12, .62); }
   .stamp, .flash, .slot.just-out .figure, .wall.shake, .slot.is-culprit .figure { animation: none; }
   .btn, .icon-btn, .tier, .figure { transition: none; }
 }
+
+/* Case Points and the shop */
+.icon-btn { position: relative; }
+.cp-pill {
+  position: absolute; top: -7px; right: -7px; min-width: 20px; padding: 1px 5px;
+  background: var(--accent); color: var(--accent-ink); border: 2px solid var(--edge);
+  font: 800 .78rem/1.2 var(--font-display); text-align: center; font-variant-numeric: tabular-nums; pointer-events: none;
+}
+.bdg { display: inline-block; vertical-align: -3px; margin-right: 5px; flex: none; }
+.acct .bdg { margin-right: 0; }
+.cp-line { margin: 0; font-size: 1.05rem; }
+.cp-num { font: 800 2rem/1 var(--font-display); font-variant-numeric: tabular-nums; margin-right: 6px; }
+.cp-sub { display: flex; align-items: center; gap: 6px; margin: 0; }
+.cp-sub .bdg { margin: 0; }
+.bonus { margin: 0; padding: 8px 12px; background: var(--accent); color: var(--accent-ink); border: 2px solid var(--accent-ink); font-weight: 600; }
+.bonus b { font-variant-numeric: tabular-nums; }
+.link { appearance: none; background: none; border: 0; padding: 0; margin: 0; font: inherit; font-weight: 700; color: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.earn-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 10px 12px; border: 2px solid var(--edge); background: var(--paper); }
+.earn-line b { font: 800 1.5rem/1 var(--font-display); font-variant-numeric: tabular-nums; margin-right: 4px; }
+.earn-line .btn { min-height: 40px; margin-left: auto; }
+.earn-help { font-size: .88rem; }
+#shopRoot { display: grid; gap: 12px; }
+.shop-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); gap: 10px; }
+.item { display: grid; gap: 6px; align-content: start; min-width: 0; padding: 8px; background: var(--paper); border: 2px solid var(--edge); }
+.item.worn { border-color: var(--accent); box-shadow: 3px 3px 0 var(--accent); }
+.item h3 { margin: 4px 0 0; font: 800 1.1rem/1.15 var(--font-display); text-transform: none; letter-spacing: 0; }
+.item p { margin: 0; font-size: .85rem; line-height: 1.3; }
+.item .btn { min-height: 40px; width: 100%; padding: 0 8px; font-size: .92rem; }
+.pv { display: grid; place-items: center; min-height: 92px; background: var(--bg); border: 2px solid var(--edge); overflow: hidden; }
+.pv-stamp .stamp { position: static; transform: rotate(-12deg); animation: none; font-size: 1.15rem; }
+.pv-badge { color: var(--ink); }
+.pv-title { padding: 6px; text-align: center; font: 800 1.25rem/1.1 var(--font-display); }
+.mini-wall { --tick: 14px; height: 92px; overflow: hidden; min-height: 0; }
+.mini-wall .slot { padding: 8px 5px 0; }
+
+/* Wall themes. The attribute sits on the page root for the real wall and on the preview wall in the shop. */
+.wall { position: relative; }
+.wall::before { content: ''; position: absolute; inset: 0; pointer-events: none; }
+.wall .nm { color: var(--wall-ink, inherit); }
+:root[data-wall="alley"], .wall[data-wall="alley"] { --wall: #1d2a38; --wall-line: rgba(150, 185, 220, .1); --wall-line-strong: rgba(150, 185, 220, .22); --wall-ink: #e2ebf4; }
+:root[data-wall="alley"] .wall::before, .wall[data-wall="alley"]::before {
+  background: repeating-linear-gradient(104deg, rgba(190, 215, 240, .11) 0 1px, transparent 1px 11px), radial-gradient(70% 40% at 50% 0, rgba(255, 214, 140, .24), transparent 70%);
+}
+:root[data-wall="study"], .wall[data-wall="study"] { --wall: #b98a56; --wall-line: rgba(60, 32, 12, .28); --wall-line-strong: rgba(60, 32, 12, .5); --wall-ink: #1b1209; }
+:root[data-wall="study"] .wall::before, .wall[data-wall="study"]::before {
+  background: repeating-linear-gradient(90deg, rgba(50, 26, 8, .24) 0 2px, transparent 2px 58px), radial-gradient(60% 45% at 80% 0, rgba(130, 210, 150, .3), transparent 70%);
+}
+:root[data-wall="board"], .wall[data-wall="board"] { --wall: #b0814f; --wall-line: rgba(60, 34, 12, .2); --wall-line-strong: rgba(60, 34, 12, .4); --wall-ink: #1b1209; }
+:root[data-wall="board"] .wall::before, .wall[data-wall="board"]::before {
+  background:
+    radial-gradient(rgba(60, 34, 12, .38) 1px, transparent 1.5px) 0 0 / 8px 8px,
+    radial-gradient(rgba(255, 226, 170, .28) 1px, transparent 1.5px) 4px 5px / 11px 11px,
+    linear-gradient(168deg, transparent 38%, rgba(190, 35, 35, .85) 38.3% 38.9%, transparent 39.2%),
+    linear-gradient(12deg, transparent 61%, rgba(190, 35, 35, .8) 61.3% 61.9%, transparent 62.2%);
+}
+:root[data-wall="neon"], .wall[data-wall="neon"] { --wall: #150a26; --wall-line: rgba(80, 230, 255, .12); --wall-line-strong: rgba(255, 60, 200, .3); --wall-ink: #f0e6ff; }
+:root[data-wall="neon"] .wall::before, .wall[data-wall="neon"]::before {
+  background: linear-gradient(180deg, rgba(255, 50, 200, .28), transparent 38%), linear-gradient(0deg, rgba(40, 220, 255, .24), transparent 42%), repeating-linear-gradient(0deg, rgba(255, 255, 255, .04) 0 1px, transparent 1px 4px);
+}
+/* Stamp colours */
+[data-stamp="gold"] .stamp.guilty { color: #c79100; }
+[data-stamp="ink"] .stamp.guilty { color: #3b6fe0; }
+[data-stamp="jade"] .stamp.guilty { color: #1f9d62; }
+
+/* Phone header: four tools and the account chip have to fit in one 328px row at 360px, and 288px at 320px. */
+.tools { max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }
+@media (max-width: 400px) {
+  .icon-btn { width: 38px; height: 38px; }
+  .acct .bdg { display: none; }
+  .acct-name { max-width: 8ch; }
+}
+@media (max-width: 340px) {
+  .icon-btn { width: 36px; height: 36px; }
+  .tools { gap: 5px; }
+  .acct-mmr { display: none; }
+}

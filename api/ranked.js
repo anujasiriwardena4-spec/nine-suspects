@@ -7,6 +7,7 @@ const Cases = require('./_lib/cases');
 const Auth = require('./_lib/auth');
 const Users = require('./_lib/users');
 const Rules = require('../rules.js');
+const Shop = require('../shop.js');
 const store = require('./_lib/store');
 
 const MIN_THINK_MS = Number(process.env.NS_MIN_THINK_MS !== undefined ? process.env.NS_MIN_THINK_MS : 15000);
@@ -62,7 +63,8 @@ async function post(req, res) {
   if (removed !== 1) return H.send(res, 409, { error: 'no-open-case' });
   const mmr = await Users.settle(user, found.case.rating, correct ? 1 : 0);
   const st = await Users.stats(user, true);
-  H.send(res, 200, { correct, final: true, forfeited: forfeit, reveal, mmr, rank: st.rank, ladder: st, rating: found.case.rating });
+  const earned = await Users.award(user, Shop.earn('ranked', { correct, forfeit, rating: found.case.rating }));
+  H.send(res, 200, { correct, final: true, forfeited: forfeit, reveal, mmr, rank: st.rank, ladder: st, rating: found.case.rating, earned });
 }
 
 module.exports = async function handler(req, res) {

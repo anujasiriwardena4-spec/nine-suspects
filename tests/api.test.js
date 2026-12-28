@@ -277,6 +277,113 @@ async function t(name, fn) { try { await fn(); pass++; } catch (e) { fail++; con
     assert.deepStrictEqual(r.body.days, r.body.games.ns.days, 'older stats pages still work');
   });
 
+
+  // ---- points and shop ---------------------------------------------------------------------------
+  const Shop = require('../shop.js');
+  // each new account comes from its own address so the per-address sign-up limit does not get in the way
+  let ipn = 0;
+  const nj = () => { const j = jar(), base = j.call, ip = '10.9.' + (ipn >> 8) + '.' + (ipn++ & 255); j.call = (m, p, b, h) => base(m, p, b, Object.assign({ 'x-forwarded-for': ip }, h)); return j; };
+  const shopper = nj();
+  await t('earn rules pay what they say', async () => {
+    assert.strictEqual(Shop.earn('daily', { correct: true, tries: 1, clues: 0 }), 120);
+    assert.strictEqual(Shop.earn('daily', { correct: true, tries: 2, clues: 1 }), 60);
+    assert.strictEqual(Shop.earn('daily', { correct: false, tries: 2 }), 10);
+    assert.strictEqual(Shop.earn('practice', { correct: true }), 10); assert.strictEqual(Shop.earn('practice', { correct: false }), 0);
+    assert.strictEqual(Shop.earn('ranked', { correct: true, rating: 1500 }), 60); assert.strictEqual(Shop.earn('ranked', { forfeit: true }), 0);
+    const ids = Shop.ITEMS.map(i => i.id); assert.strictEqual(new Set(ids).size, ids.length, 'item ids are unique');
+    for (const k of Object.keys(Shop.DEFAULTS)) assert.strictEqual(Shop.byId(Shop.DEFAULTS[k]).price, 0, k + ' default is free');
+  });
+  await t('shop needs an account', async () => {
+    assert.strictEqual((await anon.call('GET', '/api/shop')).status, 401);
+    assert.strictEqual((await anon.call('POST', '/api/shop', { action: 'buy', id: 'gold' })).status, 401);
+  });
+  await t('new accounts get welcome points and can carry guest points over (capped)', async () => {
+    const r = await shopper.call('POST', '/api/auth', { action: 'register', username: 'ShopperOne', password: 'password123', bank: 9999 });
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.body.user.inv.pts, Shop.WELCOME + Shop.BANK_CAP);
+    assert.deepStrictEqual(r.body.user.inv.eq, Shop.DEFAULTS); assert.deepStrictEqual(r.body.user.inv.own, []);
+    const plain = await nj().call('POST', '/api/auth', { action: 'register', username: 'ShopperTwo', password: 'password123' });
+    assert.strictEqual(plain.body.user.inv.pts, Shop.WELCOME);
+    const neg = await nj().call('POST', '/api/auth', { action: 'register', username: 'ShopperNeg', password: 'password123', bank: -500 });
+    assert.strictEqual(neg.body.user.inv.pts, Shop.WELCOME, 'a negative bank is ignored');
+  });
+  await t('buying spends points, owns the item and wears it', async () => {
+    const r = await shopper.call('POST', '/api/shop', { action: 'buy', id: 'gold' });
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.body.inv.pts, Shop.WELCOME + Shop.BANK_CAP - 150);
+    assert.deepStrictEqual(r.body.inv.own, ['gold']); assert.strictEqual(r.body.inv.eq.stamp, 'gold');
+    const again = await shopper.call('POST', '/api/shop', { action: 'buy', id: 'gold' });
+    assert.strictEqual(again.status, 409);
+    assert.strictEqual((await shopper.call('GET', '/api/shop')).body.inv.pts, Shop.WELCOME + Shop.BANK_CAP - 150, 'the failed repeat was not charged');
+  });
+  await t('cannot overspend, buy free or unknown items, or wear what you do not own', async () => {
+    const before = (await shopper.call('GET', '/api/shop')).body.inv.pts;
+    const poor = await shopper.call('POST', '/api/shop', { action: 'buy', id: 'neon' }); // 600
+    assert.strictEqual(poor.status, 402); assert(/more Case Points/.test(poor.body.message));
+    assert.strictEqual((await shopper.call('GET', '/api/shop')).body.inv.pts, before, 'a refused purchase costs nothing');
+    assert.strictEqual((await shopper.call('POST', '/api/shop', { action: 'buy', id: 'classic' })).status, 400);
+    assert.strictEqual((await shopper.call('POST', '/api/shop', { action: 'buy', id: 'nope' })).status, 400);
+    assert.strictEqual((await shopper.call('POST', '/api/shop', { action: 'equip', kind: 'wall', id: 'neon' })).status, 403);
+    assert.strictEqual((await shopper.call('POST', '/api/shop', { action: 'equip', kind: 'stamp', id: 'alley' })).status, 403, 'wrong kind');
+  });
+  await t('equip switches between owned items and free defaults', async () => {
+    const back = await shopper.call('POST', '/api/shop', { action: 'equip', kind: 'stamp', id: 'classic' });
+    assert.strictEqual(back.body.inv.eq.stamp, 'classic');
+    const on = await shopper.call('POST', '/api/shop', { action: 'equip', kind: 'stamp', id: 'gold' });
+    assert.strictEqual(on.body.inv.eq.stamp, 'gold');
+  });
+  await t('two purchases at once never charge twice or go negative', async () => {
+    const j = nj(); await j.call('POST', '/api/auth', { action: 'register', username: 'Racer01', password: 'password123' }); // 100 points
+    const rs = await Promise.all([1, 2, 3, 4].map(() => j.call('POST', '/api/shop', { action: 'buy', id: 'armchair' }))); // 150 each: nobody can afford it
+    assert(rs.every(r => r.status === 402));
+    const inv = (await j.call('GET', '/api/shop')).body.inv; assert.strictEqual(inv.pts, Shop.WELCOME); assert.deepStrictEqual(inv.own, []);
+    const k = nj(); await k.call('POST', '/api/auth', { action: 'register', username: 'Racer02', password: 'password123', bank: 300 }); // 400 points
+    const rs2 = await Promise.all([1, 2, 3].map(() => k.call('POST', '/api/shop', { action: 'buy', id: 'armchair' })));
+    assert.strictEqual(rs2.filter(r => r.status === 200).length, 1, 'exactly one wins');
+    assert.strictEqual((await k.call('GET', '/api/shop')).body.inv.pts, 400 - 150);
+  });
+  await t('solving the daily case pays once, and earlier accounts get the welcome points', async () => {
+    const j = nj(); await j.call('POST', '/api/auth', { action: 'register', username: 'Payer01', password: 'password123' });
+    const id = 'd-' + today, c = culpritOf(id);
+    const r = await j.call('POST', '/api/play', { id, suspect: c });
+    assert.strictEqual(r.body.correct, true);
+    assert.strictEqual(r.body.earned.cp, 120); assert.strictEqual(r.body.earned.pts, Shop.WELCOME + 120);
+    const again = await j.call('POST', '/api/play', { id, suspect: c });
+    assert.strictEqual(again.body.already, true); assert(!again.body.earned, 'no second payout');
+    assert.strictEqual((await j.call('GET', '/api/shop')).body.inv.pts, Shop.WELCOME + 120);
+    // an account that predates the shop has no inventory yet: it is created with the welcome points on first look
+    await store.cmd('DEL', 'inv:payer01');
+    assert.strictEqual((await j.call('GET', '/api/shop')).body.inv.pts, Shop.WELCOME);
+  });
+  await t('practice pays for a signed-in player, once per case, up to the daily cap', async () => {
+    const j = nj(); await j.call('POST', '/api/auth', { action: 'register', username: 'Practicer', password: 'password123' });
+    const first = (await j.call('GET', '/api/play?mode=practice&tier=1')).body.id;
+    const r = await j.call('POST', '/api/play', { id: first, suspect: culpritOf(first), tries: 0 });
+    assert.strictEqual(r.body.earned.cp, 10);
+    const dup = await j.call('POST', '/api/play', { id: first, suspect: culpritOf(first), tries: 0 });
+    assert(!dup.body.earned, 'same case twice pays once');
+    let capped = null, paid = 1;
+    for (let i = 0; i < 8; i++) {
+      const id = (await j.call('GET', '/api/play?mode=practice&tier=1')).body.id;
+      const x = await j.call('POST', '/api/play', { id, suspect: culpritOf(id), tries: 0 });
+      if (x.body.earned && x.body.earned.capped) { capped = x.body.earned; break; } paid++;
+    }
+    assert.strictEqual(paid, Shop.PRACTICE_DAILY_CAP, 'five solves paid'); assert(capped && capped.cp === 0, 'then the cap');
+    const guest = await anon.call('POST', '/api/play', { id: first, suspect: culpritOf(first), tries: 0 });
+    assert(!guest.body.earned, 'guests are paid in the browser, not by the server');
+  });
+  await t('ranked pays, and the leaderboard shows the badge and title you wear', async () => {
+    const j = nj(); await j.call('POST', '/api/auth', { action: 'register', username: 'Climber01', password: 'password123', bank: 300 });
+    await j.call('POST', '/api/shop', { action: 'buy', id: 'magnifier' }); await j.call('POST', '/api/shop', { action: 'buy', id: 'armchair' });
+    const case1 = (await j.call('GET', '/api/ranked')).body;
+    const done = await j.call('POST', '/api/ranked', { suspect: culpritOf(case1.id) });
+    assert(done.body.earned.cp >= 44 && done.body.earned.cp <= 90, 'ranked solve pays by difficulty: ' + done.body.earned.cp);
+    const lb = (await anon.call('GET', '/api/leaderboard')).body;
+    const me = lb.rows.find(r => r.username === 'Climber01');
+    assert.strictEqual(me.badge, 'magnifier'); assert.strictEqual(me.flair, 'Armchair Sleuth');
+    const other = lb.rows.find(r => r.username === 'ShopperOne'); assert.strictEqual(other.badge, ''); assert.strictEqual(other.flair, '');
+  });
+
   // ---- abuse -------------------------------------------------------------------------------------
   await t('registration is rate limited per address', async () => {
     const j = jar(); let last;

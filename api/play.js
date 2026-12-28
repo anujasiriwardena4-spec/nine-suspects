@@ -7,6 +7,7 @@ const Cases = require('./_lib/cases');
 const Auth = require('./_lib/auth');
 const Users = require('./_lib/users');
 const Rules = require('../rules.js');
+const Shop = require('../shop.js');
 const store = require('./_lib/store');
 
 const intIn = (v, lo, hi, dflt) => { const n = Math.floor(Number(v)); return Number.isFinite(n) && n >= lo && n <= hi ? n : dflt; };
@@ -48,7 +49,8 @@ async function post(req, res) {
   const correct = suspect === culprit;
 
   const user = found.kind === 'daily' && store.ready() ? Auth.session(req) : null;
-  let tries, done, mmr = null;
+  const who = store.ready() ? Auth.session(req) : null; // signed-in player, for practice points
+  let tries, done, mmr = null, earned = null;
   if (user) {
     // Signed in: the server keeps the tries, so refreshing the page cannot buy extra guesses.
     const key = `dly:${Users.lower(user)}:${found.n}`;
@@ -66,13 +68,25 @@ async function post(req, res) {
         let score = Rules.scoreFor(st.correct, st.tries);
         if (st.correct && (st.clues || 0) > 0) score = Math.min(score, 0.5);
         mmr = await Users.settle(user, found.case.rating, score);
+        earned = await Users.award(user, Shop.earn('daily', { correct: st.correct, tries: st.tries, clues: st.clues || 0 }));
       }
     }
   } else {
     tries = intIn(b.tries, 0, max - 1, 0) + 1;
     done = correct || tries >= max;
   }
+  if (done && who && found.kind === 'practice') {
+    // Practice pays a little, once per case and up to a daily cap, so it cannot be farmed.
+    const first = await store.cmd('SET', `prfin:${Users.lower(who)}:${found.id}`, '1', 'NX', 'EX', 2 * 86400);
+    if (first === 'OK') {
+      const dayKey = `pcap:${Users.lower(who)}:${Rules.dayNumberUTC(Date.now())}`;
+      const n = Number(await store.cmd('INCR', dayKey));
+      if (n === 1) await store.cmd('EXPIRE', dayKey, 2 * 86400);
+      earned = n <= Shop.PRACTICE_DAILY_CAP ? await Users.award(who, Shop.earn('practice', { correct })) : Object.assign(await Users.award(who, 0), { capped: true });
+    }
+  }
   const out = { correct, final: done, tries, triesLeft: Math.max(0, max - tries) };
+  if (earned) out.earned = earned;
   if (!correct) out.cleared = suspect;
   if (done) out.reveal = Cases.reveal(found);
   if (mmr) out.mmr = mmr;

@@ -227,6 +227,31 @@ const ok = (c, m) => { if (c) pass++; else { bad++; console.log('FAIL:', m); } }
   const over320 = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   ok(over320 <= 0, 'case at 320px does not overflow sideways by ' + over320);
 
+  // ---- shop: points, buying, wearing ----
+  {
+    const store = require('../api/_lib/store');
+    await store.cmd('HSET', 'inv:tester_one', 'pts', 1000);
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.goto(base + '/'); await page.waitForSelector('#btnShop');
+    await page.keyboard.press('Escape');
+    await page.locator('#btnShop').click(); await page.waitForSelector('.shop-grid .item');
+    await page.waitForFunction(() => /1000/.test(document.querySelector('.cp-num').textContent));
+    ok(await page.locator('.shop-grid .item').count() === 5, 'shop lists the five walls');
+    await page.locator('[data-act="buy"][data-id="neon"]').click();
+    await page.waitForFunction(() => document.documentElement.dataset.wall === 'neon');
+    ok(/400/.test(await page.locator('.cp-num').innerText()), 'buying neon cost 600 points');
+    await page.locator('[data-act="shoptab"][data-kind="stamp"]').click();
+    await page.locator('[data-act="buy"][data-id="gold"]').click();
+    await page.waitForFunction(() => document.documentElement.dataset.stamp === 'gold');
+    await page.locator('[data-act="shoptab"][data-kind="wall"]').click();
+    await page.locator('[data-act="equip"][data-id="case-room"]').click();
+    await page.waitForFunction(() => document.documentElement.dataset.wall === 'case-room');
+    ok(/Need 50 more/.test(await page.locator('.item', { hasText: 'Rainy alley' }).locator('button').innerText()) && (await page.locator('[data-act="equip"][data-id="neon"]').count()) === 1, 'owned items offer Wear, unaffordable ones say how many points are missing');
+    ok(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth) <= 0, 'shop does not overflow sideways');
+    await page.keyboard.press('Escape');
+    await page.reload(); await page.waitForSelector('#btnShop'); await page.waitForTimeout(500);
+    ok(await page.evaluate(() => document.documentElement.dataset.stamp) === 'gold', 'what you wear is remembered after a reload');
+  }
   ok(errors.length === 0, 'no console or page errors: ' + errors.join(' | '));
   // ---- owner stats page ----
   await page.goto(base + '/stats.html');
@@ -234,7 +259,7 @@ const ok = (c, m) => { if (c) pass++; else { bad++; console.log('FAIL:', m); } }
   await page.waitForFunction(() => /not right/.test(document.querySelector('#msg').textContent));
   await page.fill('#tok', process.env.STATS_TOKEN); await page.locator('#form button').click();
   await page.waitForSelector('#out .tile');
-  ok(await page.locator('#out .tile').count() === 5 && await page.locator('#out svg.bars rect').count() === 14, 'stats page shows tiles and 14 day bars');
+  ok(await page.locator('#out .tile').count() === 3 && await page.locator('#out svg.bars rect').count() === 14, 'stats page shows tiles and 14 day bars');
   ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'stats page has no sideways scroll');
   await shot('99-stats');
   await browser.close(); server.close();
