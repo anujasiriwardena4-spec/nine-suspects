@@ -1,6 +1,6 @@
 /* Reel 4 frames (1080x1920): 2.4 s cold open, a 5 second countdown with one clue per second (the lineup crosses off
  * suspects as each clue lands), a short time-up beat, and an ending that stays on the answer. No link banner during
- * the puzzle; a small "link in bio" line appears only in the last second.
+ * the puzzle; a small "link in bio" line appears only in the last second (optionally with a second line from the END_TAG env var, e.g. a cross-promo).
  *   NODE_PATH=$(npm root -g) node marketing/reel4/compose.js <puzzle dir with puzzle.json, wall.png, wall_1..5.png, wall_guilty.png> <hook dir with wall_guilty.png>
  * Writes frames4/*.jpg and frames4.txt (ffmpeg concat list) into the puzzle dir, and timing.json for the audio script. */
 const fs = require('fs');
@@ -48,7 +48,7 @@ body{width:1080px;height:1920px;background:var(--bg);color:#fff;font-family:Arch
 #bar i.hot{background:var(--alarm)}
 #note{left:40px;right:40px;top:1300px;text-align:center;font:800 112px/1 BSD,Impact,sans-serif;text-transform:uppercase}
 #note span.sub{display:block;margin-top:14px;font:700 64px/1.1 Arch,sans-serif;text-transform:none;letter-spacing:.01em;color:#fff}
-#link2{left:0;right:0;top:1655px;text-align:center;font:700 40px/1 Arch,sans-serif;letter-spacing:.06em;color:#fff;opacity:.82;display:none}
+#link2{left:0;right:0;top:1585px;text-align:center;font:700 38px/1.45 Arch,sans-serif;letter-spacing:.05em;color:#fff;opacity:.85;display:none}
 </style>
 <div id="zoom" class="abs"><img id="zimg"></div>
 <div id="head" class="abs"></div>
@@ -59,7 +59,7 @@ body{width:1080px;height:1920px;background:var(--bg);color:#fff;font-family:Arch
 <div id="timer" class="abs"><div id="num"></div></div>
 <div id="bar" class="abs"><i id="fill"></i></div>
 <div id="hookplate" class="abs"></div>
-<div id="link2" class="abs">Play free \u00b7 link in bio</div>
+<div id="link2" class="abs">${process.env.END_TAG ? esc(process.env.END_TAG) + '<br>' : ''}Play free \u00b7 link in bio</div>
 <div id="flash" class="abs"></div>`;
 
 (async () => {
